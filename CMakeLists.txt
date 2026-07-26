@@ -75,10 +75,22 @@ if(WIN32)
   )
   target_include_directories(mist_qrcode PUBLIC ${qrcodegen_SOURCE_DIR}/cpp)
 
-  add_executable(mist_client_gui WIN32 src/client/gui_win32.cpp)
+  add_executable(mist_client_gui WIN32
+    src/client/gui_win32.cpp
+    src/client/mist_client_gui.rc
+  )
   target_compile_definitions(mist_client_gui PRIVATE UNICODE _UNICODE)
   target_compile_options(mist_client_gui PRIVATE /utf-8)
-  target_link_libraries(mist_client_gui PRIVATE mist_client_core mist_qrcode comctl32 shell32 gdi32)
+  target_link_libraries(mist_client_gui PRIVATE
+    mist_client_core
+    mist_qrcode
+    comctl32
+    shell32
+    shlwapi
+    gdi32
+    ole32
+    uuid
+  )
 else()
   find_package(PkgConfig)
   if(PkgConfig_FOUND)

@@ -2,6 +2,9 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <shlwapi.h>
 
 #include <qrcodegen.hpp>
 
@@ -15,6 +18,10 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifndef IDI_APP_ICON
+#define IDI_APP_ICON 101
+#endif
 
 namespace {
 
@@ -598,6 +605,82 @@ void show_setup_window() {
 	update_qr_code();
 }
 
+std::wstring exe_directory() {
+	wchar_t path[MAX_PATH] = {};
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	PathRemoveFileSpecW(path);
+	return path;
+}
+
+std::wstring exe_path() {
+	wchar_t path[MAX_PATH] = {};
+	GetModuleFileNameW(nullptr, path, MAX_PATH);
+	return path;
+}
+
+std::wstring desktop_directory() {
+	wchar_t path[MAX_PATH] = {};
+	if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, path))) {
+		return path;
+	}
+	return {};
+}
+
+bool file_exists_w(const std::wstring& path) {
+	const DWORD attrs = GetFileAttributesW(path.c_str());
+	return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool create_desktop_shortcut() {
+	const std::wstring desktop = desktop_directory();
+	if (desktop.empty()) return false;
+	const std::wstring link_path = desktop + L"\\Mist.lnk";
+	if (file_exists_w(link_path)) return true;
+
+	HRESULT com_init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	IShellLinkW* shell_link = nullptr;
+	HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
+		reinterpret_cast<void**>(&shell_link));
+	if (FAILED(hr) || !shell_link) {
+		if (com_init == S_OK) CoUninitialize();
+		return false;
+	}
+
+	const std::wstring target = exe_path();
+	const std::wstring work_dir = exe_directory();
+	shell_link->SetPath(target.c_str());
+	shell_link->SetWorkingDirectory(work_dir.c_str());
+	shell_link->SetDescription(L"Mist Private Relay");
+	shell_link->SetIconLocation(target.c_str(), 0);
+
+	IPersistFile* persist = nullptr;
+	hr = shell_link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&persist));
+	bool ok = false;
+	if (SUCCEEDED(hr) && persist) {
+		ok = SUCCEEDED(persist->Save(link_path.c_str(), TRUE));
+		persist->Release();
+	}
+	shell_link->Release();
+	if (com_init == S_OK) CoUninitialize();
+	return ok;
+}
+
+void ensure_first_run_desktop_shortcut() {
+	const std::wstring marker = exe_directory() + L"\\.mist_desktop_shortcut";
+	if (file_exists_w(marker)) return;
+	if (create_desktop_shortcut()) {
+		HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+			FILE_ATTRIBUTE_HIDDEN, nullptr);
+		if (file != INVALID_HANDLE_VALUE) {
+			const char note[] = "desktop shortcut created\n";
+			DWORD written = 0;
+			WriteFile(file, note, static_cast<DWORD>(sizeof(note) - 1), &written, nullptr);
+			CloseHandle(file);
+		}
+		append_log(tr(L"Desktop shortcut created: Mist", L"已在桌面创建快捷方式：Mist"));
+	}
+}
+
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	if (message == WM_CREATE) {
 		app.window = window;
@@ -690,7 +773,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 	main_class.lpfnWndProc = window_proc;
 	main_class.hInstance = instance;
 	main_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-	main_class.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	main_class.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
+	if (!main_class.hIcon) main_class.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	main_class.hIconSm = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
+	if (!main_class.hIconSm) main_class.hIconSm = main_class.hIcon;
 	main_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
 	main_class.lpszClassName = L"MistClientWindow";
 	RegisterClassExW(&main_class);
@@ -698,7 +784,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 	WNDCLASSEXW setup_class = main_class;
 	setup_class.lpfnWndProc = setup_proc;
 	setup_class.lpszClassName = L"MistTotpWindow";
-	setup_class.hIcon = nullptr;
 	RegisterClassExW(&setup_class);
 
 	HWND window = CreateWindowExW(
@@ -708,6 +793,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 	if (!window) return 1;
 	ShowWindow(window, show);
 	UpdateWindow(window);
+	ensure_first_run_desktop_shortcut();
 
 	try {
 		const char* configured = std::getenv("MIST_SERVER_URL");
@@ -717,6 +803,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 		update_identity();
 		SetTimer(window, 1, 1000, nullptr);
 		append_log(std::wstring(tr(L"Connected to ", L"已连接至 ")) + widen(server));
+		append_log(tr(L"Live ID auto-sync is enabled.", L"实时 ID 自动同步已开启。"));
+		append_log(tr(L"Sessions are one-shot by default. Enable Keep chat for multi-message.", L"默认一次性会话；勾选“保持对话”可多条消息。"));
+		append_log(tr(L"Convenience mode: receiver Generate, sender Redeem (auto connect).", L"便利模式：接收方 Generate，发送方 Redeem（自动连接）。"));
 		if (!app.client->totp_binding().confirmed) {
 			append_log(tr(L"Authenticator binding is required before going online.", L"上线前需要先绑定验证器。"));
 			show_setup_window();
