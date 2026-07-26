@@ -1,0 +1,587 @@
+#include "mist/crypto.h"
+#include "mist/totp.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <deque>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+
+#include <httplib.h>
+
+using mist::Json;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using TimePoint = Clock::time_point;
+
+struct Config {
+	std::string host = "0.0.0.0";
+	int port = 18080;
+	std::chrono::milliseconds identity_ttl{120000};
+	std::chrono::milliseconds temp_grace_ttl{20000};
+	std::chrono::milliseconds key_ttl{300000};
+	std::chrono::milliseconds default_session_ttl{1800000};
+	std::chrono::milliseconds max_session_ttl{3600000};
+	std::size_t max_messages = 200;
+	std::size_t max_payload_bytes = 2 * 1024 * 1024;
+	std::size_t max_inbox_events = 100;
+};
+
+struct Identity {
+	std::string client_id;
+	std::string temp_id;
+	Json public_key;
+	TimePoint expires_at;
+};
+
+struct TempRoute {
+	std::string client_id;
+	TimePoint expires_at;
+};
+
+struct OneTimeKey {
+	std::string client_id;
+	TimePoint expires_at;
+};
+
+struct Session {
+	std::string id;
+	std::string initiator_client_id;
+	std::string target_client_id;
+	std::string status = "pending";
+	Json preview;
+	TimePoint created_at;
+	TimePoint expires_at;
+	std::size_t max_messages = 20;
+	std::size_t message_count = 0;
+	bool warned = false;
+};
+
+struct ServerState {
+	std::mutex mutex;
+	std::unordered_map<std::string, Identity> identities;
+	std::unordered_map<std::string, TempRoute> temp_routes;
+	std::unordered_map<std::string, OneTimeKey> one_time_keys;
+	std::unordered_map<std::string, Session> sessions;
+	std::unordered_map<std::string, std::deque<Json>> inboxes;
+	std::unordered_map<std::string, std::pair<std::size_t, TimePoint>> rate;
+};
+
+Config config;
+ServerState state;
+
+TimePoint now() {
+	return Clock::now();
+}
+
+std::int64_t unix_ms(TimePoint point) {
+	const auto delta = std::chrono::duration_cast<std::chrono::milliseconds>(point - Clock::now()).count();
+	const auto system_now = std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
+	return system_now + delta;
+}
+
+std::string makeonetimekey() {
+	const auto a = mist::randombase64url(4);
+	const auto b = mist::randombase64url(4);
+	const auto c = mist::randombase64url(4);
+	return a.substr(0, 5) + "-" + b.substr(0, 5) + "-" + c.substr(0, 5);
+}
+
+std::string makesessionid() {
+	return mist::randombase64url(18);
+}
+
+Json error_json(const std::string& error) {
+	return Json{{"error", error}};
+}
+
+void respond(httplib::Response& res, int status, const Json& body) {
+	res.status = status;
+	res.set_content(body.dump(), "application/json; charset=utf-8");
+}
+
+std::optional<Json> parse_body(const httplib::Request& req, httplib::Response& res) {
+	try {
+		if (req.body.size() > config.max_payload_bytes + 65536) {
+			respond(res, 413, error_json("payload_too_large"));
+			return std::nullopt;
+		}
+		if (req.body.empty()) return Json::object();
+		return Json::parse(req.body);
+	}
+	catch (...) {
+		respond(res, 400, error_json("invalid_json"));
+		return std::nullopt;
+	}
+}
+
+bool rate_limit(const httplib::Request& req, httplib::Response& res) {
+	const auto client = req.get_header_value("X-Mist-Client").empty()
+		? req.remote_addr
+		: req.get_header_value("X-Mist-Client");
+	const auto key = client + ":" + req.path;
+	const auto t = now();
+	std::lock_guard<std::mutex> lock(state.mutex);
+	auto& bucket = state.rate[key];
+	if (bucket.second <= t) {
+		bucket = {1, t + std::chrono::minutes(1)};
+		return true;
+	}
+	bucket.first += 1;
+	if (bucket.first > 180) {
+		respond(res, 429, error_json("rate_limited"));
+		return false;
+	}
+	return true;
+}
+
+void push_event_locked(const std::string& client_id, Json event) {
+	auto& inbox = state.inboxes[client_id];
+	event["server_time"] = unix_ms(now());
+	inbox.push_back(std::move(event));
+	while (inbox.size() > config.max_inbox_events) inbox.pop_front();
+}
+
+Json identity_public(const Identity& identity) {
+	return Json{
+		{"client_id", identity.client_id},
+			{"temp_id", identity.temp_id},
+			{"public_key", identity.public_key},
+			{"expires_at", unix_ms(identity.expires_at)}
+	};
+}
+
+Identity& require_identity_locked(const std::string& client_id) {
+	auto it = state.identities.find(client_id);
+	if (it == state.identities.end() || it->second.expires_at <= now()) {
+		state.identities.erase(client_id);
+		throw std::runtime_error("identity_offline");
+	}
+	return it->second;
+}
+
+Identity* find_identity_by_temp_locked(const std::string& temp_id) {
+	auto route_it = state.temp_routes.find(temp_id);
+	if (route_it == state.temp_routes.end() || route_it->second.expires_at <= now()) {
+		state.temp_routes.erase(temp_id);
+		return nullptr;
+	}
+	auto id_it = state.identities.find(route_it->second.client_id);
+	if (id_it == state.identities.end() || id_it->second.expires_at <= now()) {
+		state.temp_routes.erase(temp_id);
+		return nullptr;
+	}
+	return &id_it->second;
+}
+
+Json refresh_identity(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	if (client_id.empty()) throw std::runtime_error("client_id_required");
+	const std::string requested_temp_id = body.value("temp_id", "");
+	if (!mist::validtotpidentity(requested_temp_id)) throw std::runtime_error("invalid_totp_identity");
+	const Json public_key = body.value("public_key", Json::object());
+	if (!public_key.contains("key")) throw std::runtime_error("public_key_required");
+
+	std::lock_guard<std::mutex> lock(state.mutex);
+	const auto t = now();
+	auto existing = state.identities.find(client_id);
+	const std::string next_temp_id = requested_temp_id;
+	auto collision = state.temp_routes.find(next_temp_id);
+	if (collision != state.temp_routes.end() && collision->second.expires_at > t &&
+		collision->second.client_id != client_id) {
+		throw std::runtime_error("temp_id_conflict");
+	}
+	if (existing != state.identities.end() && existing->second.temp_id != next_temp_id) {
+		auto route_it = state.temp_routes.find(existing->second.temp_id);
+		if (route_it != state.temp_routes.end()) route_it->second.expires_at = t + config.temp_grace_ttl;
+	}
+
+	Identity identity{client_id, next_temp_id, public_key, t + config.identity_ttl};
+	state.identities[client_id] = identity;
+	state.temp_routes[next_temp_id] = TempRoute{client_id, identity.expires_at};
+	return Json{{"identity", identity_public(state.identities.at(client_id))}};
+}
+
+Json generate_key(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	std::lock_guard<std::mutex> lock(state.mutex);
+	require_identity_locked(client_id);
+	const std::string key = makeonetimekey();
+	const auto expires = now() + config.key_ttl;
+	state.one_time_keys[mist::sha256hex(key)] = OneTimeKey{client_id, expires};
+	return Json{{"one_time_key", key}, {"expires_at", unix_ms(expires)}};
+}
+
+Json redeem_key(const Json& body) {
+	const std::string key = body.value("one_time_key", "");
+	std::lock_guard<std::mutex> lock(state.mutex);
+	const std::string hashed = mist::sha256hex(key);
+	auto it = state.one_time_keys.find(hashed);
+	if (it == state.one_time_keys.end() || it->second.expires_at <= now()) {
+		state.one_time_keys.erase(hashed);
+		throw std::runtime_error("key_invalid_or_expired");
+	}
+	const std::string client_id = it->second.client_id;
+	state.one_time_keys.erase(it);
+	return Json{{"identity", identity_public(require_identity_locked(client_id))}};
+}
+
+std::pair<std::chrono::milliseconds, std::size_t> session_policy(const Json& body) {
+	const Json policy = body.value("policy", Json::object());
+	const auto ttl_ms = std::clamp(policy.value("ttl_ms", static_cast<int>(config.default_session_ttl.count())), 60000, static_cast<int>(config.max_session_ttl.count()));
+	const auto max_messages = std::clamp(policy.value("max_messages", 20), 1, static_cast<int>(config.max_messages));
+	return {std::chrono::milliseconds(ttl_ms), static_cast<std::size_t>(max_messages)};
+}
+
+Json create_session(const Json& body) {
+	const std::string initiator_client_id = body.value("initiator_client_id", body.value("client_id", ""));
+	const std::string target_temp_id = body.value("target_temp_id", "");
+	if (target_temp_id.empty()) throw std::runtime_error("target_temp_id_required");
+
+	std::lock_guard<std::mutex> lock(state.mutex);
+	Identity& initiator = require_identity_locked(initiator_client_id);
+	Identity* target = find_identity_by_temp_locked(target_temp_id);
+	if (!target) throw std::runtime_error("target_offline");
+	if (target->client_id == initiator.client_id) throw std::runtime_error("target_self");
+
+	const auto [ttl, max_messages] = session_policy(body);
+	Session session;
+	session.id = makesessionid();
+	session.initiator_client_id = initiator.client_id;
+	session.target_client_id = target->client_id;
+	session.preview = body.value("preview", Json::object());
+	session.created_at = now();
+	session.expires_at = session.created_at + ttl;
+	session.max_messages = max_messages;
+	state.sessions[session.id] = session;
+
+	push_event_locked(target->client_id, Json{
+		{"type", "session_offer"},
+			{"session_id", session.id},
+			{"from_temp_id", initiator.temp_id},
+			{"public_key", initiator.public_key},
+			{"preview", session.preview},
+			{"policy", Json{{"ttl_ms", ttl.count()}, {"max_messages", max_messages}}}
+	});
+
+	return Json{{"session_id", session.id}, {"status", "pending"}, {"target_public_key", target->public_key}};
+}
+
+Json accept_session(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const bool accept = body.value("accept", false);
+
+	std::lock_guard<std::mutex> lock(state.mutex);
+	auto it = state.sessions.find(session_id);
+	if (it == state.sessions.end() || it->second.expires_at <= now()) throw std::runtime_error("session_not_found");
+	Session& session = it->second;
+	if (session.target_client_id != client_id) throw std::runtime_error("not_session_target");
+	if (session.status != "pending") throw std::runtime_error("session_already_answered");
+	Identity& target = require_identity_locked(session.target_client_id);
+	Identity& initiator = require_identity_locked(session.initiator_client_id);
+
+	if (!accept) {
+		push_event_locked(initiator.client_id, Json{{"type", "session_declined"}, {"session_id", session.id}});
+		state.sessions.erase(session.id);
+		return Json{{"session_id", session_id}, {"status", "declined"}};
+	}
+
+	session.status = "active";
+	push_event_locked(initiator.client_id, Json{
+		{"type", "session_accepted"},
+			{"session_id", session.id},
+			{"peer_temp_id", target.temp_id},
+			{"public_key", target.public_key},
+			{"expires_at", unix_ms(session.expires_at)},
+			{"max_messages", session.max_messages}
+	});
+	push_event_locked(target.client_id, Json{
+		{"type", "session_ready"},
+			{"session_id", session.id},
+			{"peer_temp_id", initiator.temp_id},
+			{"public_key", initiator.public_key},
+			{"expires_at", unix_ms(session.expires_at)},
+			{"max_messages", session.max_messages}
+	});
+	return Json{{"session_id", session_id}, {"status", "active"}};
+}
+
+Session& require_active_session_locked(const std::string& session_id) {
+	auto it = state.sessions.find(session_id);
+	if (it == state.sessions.end() || it->second.expires_at <= now()) {
+		state.sessions.erase(session_id);
+		throw std::runtime_error("session_expired");
+	}
+	if (it->second.status != "active") throw std::runtime_error("session_not_active");
+	if (it->second.message_count >= it->second.max_messages) throw std::runtime_error("session_limit_reached");
+	return it->second;
+}
+
+Session& require_receiptable_session_locked(const std::string& session_id) {
+	auto it = state.sessions.find(session_id);
+	if (it == state.sessions.end() || it->second.expires_at <= now()) {
+		state.sessions.erase(session_id);
+		throw std::runtime_error("session_expired");
+	}
+	if (it->second.status != "active" && it->second.status != "exhausted") {
+		throw std::runtime_error("session_not_active");
+	}
+	return it->second;
+}
+
+std::string peer_for_locked(const Session& session, const std::string& client_id) {
+	if (session.initiator_client_id == client_id) return session.target_client_id;
+	if (session.target_client_id == client_id) return session.initiator_client_id;
+	throw std::runtime_error("not_session_participant");
+}
+
+void maybe_warn_locked(const Session& session) {
+	const auto remaining = session.max_messages > session.message_count ? session.max_messages - session.message_count : 0;
+	for (const auto& client_id : {session.initiator_client_id, session.target_client_id}) {
+		push_event_locked(client_id, Json{
+			{"type", "session_warning"},
+				{"session_id", session.id},
+				{"remaining_messages", remaining},
+				{"expires_at", unix_ms(session.expires_at)}
+		});
+	}
+}
+
+Json relay_message(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const Json envelope = body.value("envelope", Json::object());
+	if (envelope.dump().size() > config.max_payload_bytes) throw std::runtime_error("payload_too_large");
+
+	std::lock_guard<std::mutex> lock(state.mutex);
+	Session& session = require_active_session_locked(session_id);
+	const std::string peer = peer_for_locked(session, client_id);
+	require_identity_locked(peer);
+	session.message_count += 1;
+	const std::string message_id = mist::randombase64url(12);
+	const auto remaining = session.max_messages > session.message_count ? session.max_messages - session.message_count : 0;
+	push_event_locked(peer, Json{
+		{"type", "message"},
+			{"session_id", session_id},
+			{"message_id", message_id},
+			{"envelope", envelope},
+			{"remaining_messages", remaining}
+	});
+	if (!session.warned && session.message_count * 5 >= session.max_messages * 4) {
+		session.warned = true;
+		maybe_warn_locked(session);
+	}
+	if (session.message_count >= session.max_messages) {
+		session.status = "exhausted";
+		for (const auto& participant : {session.initiator_client_id, session.target_client_id}) {
+			push_event_locked(participant, Json{{"type", "session_closed"}, {"session_id", session_id}, {"reason", "limit_reached"}});
+		}
+	}
+	return Json{{"message_id", message_id}, {"remaining_messages", remaining}};
+}
+
+Json read_receipt(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const std::string message_id = body.value("message_id", "");
+	std::lock_guard<std::mutex> lock(state.mutex);
+	Session& session = require_receiptable_session_locked(session_id);
+	const std::string peer = peer_for_locked(session, client_id);
+	push_event_locked(peer, Json{{"type", "message_read"}, {"session_id", session_id}, {"message_id", message_id}});
+	return Json{{"ok", true}};
+}
+
+Json extend_session(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const auto [ttl, max_messages] = session_policy(body);
+	std::lock_guard<std::mutex> lock(state.mutex);
+	Session& session = require_active_session_locked(session_id);
+	peer_for_locked(session, client_id);
+	const auto hard_max = session.created_at + config.max_session_ttl;
+	session.expires_at = std::min(hard_max, now() + ttl);
+	session.max_messages = std::min(config.max_messages, std::max(session.max_messages, max_messages));
+	session.warned = false;
+	for (const auto& participant : {session.initiator_client_id, session.target_client_id}) {
+		push_event_locked(participant, Json{
+			{"type", "session_extended"},
+				{"session_id", session_id},
+				{"expires_at", unix_ms(session.expires_at)},
+				{"max_messages", session.max_messages}
+		});
+	}
+	return Json{{"session_id", session_id}, {"expires_at", unix_ms(session.expires_at)}, {"max_messages", session.max_messages}};
+}
+
+Json close_session(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const std::string reason = body.value("reason", "closed");
+	std::lock_guard<std::mutex> lock(state.mutex);
+	auto it = state.sessions.find(session_id);
+	if (it == state.sessions.end()) return Json{{"session_id", session_id}, {"status", "closed"}};
+	if (!client_id.empty()) peer_for_locked(it->second, client_id);
+	const auto a = it->second.initiator_client_id;
+	const auto b = it->second.target_client_id;
+	state.sessions.erase(it);
+	push_event_locked(a, Json{{"type", "session_closed"}, {"session_id", session_id}, {"reason", reason}});
+	push_event_locked(b, Json{{"type", "session_closed"}, {"session_id", session_id}, {"reason", reason}});
+	return Json{{"session_id", session_id}, {"status", "closed"}};
+}
+
+Json poll_inbox(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	std::lock_guard<std::mutex> lock(state.mutex);
+	require_identity_locked(client_id);
+	Json events = Json::array();
+	auto& inbox = state.inboxes[client_id];
+	while (!inbox.empty()) {
+		events.push_back(std::move(inbox.front()));
+		inbox.pop_front();
+	}
+	return Json{{"events", events}};
+}
+
+Json emergency_stop(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	std::lock_guard<std::mutex> lock(state.mutex);
+	if (auto id_it = state.identities.find(client_id); id_it != state.identities.end()) {
+		state.temp_routes.erase(id_it->second.temp_id);
+		state.identities.erase(id_it);
+	}
+	for (auto it = state.temp_routes.begin(); it != state.temp_routes.end();) {
+		if (it->second.client_id == client_id) it = state.temp_routes.erase(it);
+		else ++it;
+	}
+	for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+		if (it->second.initiator_client_id == client_id || it->second.target_client_id == client_id) {
+			const auto peer = it->second.initiator_client_id == client_id ? it->second.target_client_id : it->second.initiator_client_id;
+			push_event_locked(peer, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "emergency_stop"}});
+			it = state.sessions.erase(it);
+		}
+		else {
+			++it;
+		}
+	}
+	for (auto it = state.one_time_keys.begin(); it != state.one_time_keys.end();) {
+		if (it->second.client_id == client_id) it = state.one_time_keys.erase(it);
+		else ++it;
+	}
+	state.inboxes.erase(client_id);
+	return Json{{"stopped", true}};
+}
+
+void cleanup_loop() {
+	while (true) {
+		std::this_thread::sleep_for(std::chrono::seconds(5));
+		std::lock_guard<std::mutex> lock(state.mutex);
+		const auto t = now();
+		for (auto it = state.identities.begin(); it != state.identities.end();) {
+			if (it->second.expires_at <= t) it = state.identities.erase(it);
+			else ++it;
+		}
+		for (auto it = state.temp_routes.begin(); it != state.temp_routes.end();) {
+			if (it->second.expires_at <= t || !state.identities.count(it->second.client_id)) it = state.temp_routes.erase(it);
+			else ++it;
+		}
+		for (auto it = state.one_time_keys.begin(); it != state.one_time_keys.end();) {
+			if (it->second.expires_at <= t) it = state.one_time_keys.erase(it);
+			else ++it;
+		}
+		for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+			if (it->second.expires_at <= t) {
+				push_event_locked(it->second.initiator_client_id, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "expired"}});
+				push_event_locked(it->second.target_client_id, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "expired"}});
+				it = state.sessions.erase(it);
+			}
+			else {
+				++it;
+			}
+		}
+		for (auto it = state.rate.begin(); it != state.rate.end();) {
+			if (it->second.second <= t) it = state.rate.erase(it);
+			else ++it;
+		}
+	}
+}
+
+void post(httplib::Server& server, const std::string& path, Json (*handler)(const Json&)) {
+	server.Post(path, [handler](const httplib::Request& req, httplib::Response& res) {
+		if (!rate_limit(req, res)) return;
+		const auto body = parse_body(req, res);
+		if (!body) return;
+		try {
+			respond(res, 200, handler(*body));
+		}
+		catch (const std::exception& error) {
+			respond(res, 422, error_json(error.what()));
+		}
+	});
+}
+
+void parse_args(int argc, char** argv) {
+	for (int i = 1; i < argc; ++i) {
+		const std::string arg = argv[i];
+		auto next = [&]() -> std::string {
+			if (i + 1 >= argc) throw std::runtime_error("missing_argument_for_" + arg);
+			return argv[++i];
+		};
+		if (arg == "--host") config.host = next();
+		else if (arg == "--port") config.port = std::stoi(next());
+	}
+	if (const char* port = std::getenv("PORT")) config.port = std::stoi(port);
+	if (const char* host = std::getenv("HOST")) config.host = host;
+}
+
+}
+
+int main(int argc, char** argv) {
+	try {
+		parse_args(argc, argv);
+		httplib::Server server;
+		server.set_payload_max_length(config.max_payload_bytes + 65536);
+
+		server.Get("/health", [](const httplib::Request&, httplib::Response& res) {
+			std::lock_guard<std::mutex> lock(state.mutex);
+			respond(res, 200, Json{
+				{"ok", true},
+					{"identities", state.identities.size()},
+					{"sessions", state.sessions.size()}
+			});
+		});
+
+		post(server, "/identity/refresh", refresh_identity);
+		post(server, "/key/generate", generate_key);
+		post(server, "/key/redeem", redeem_key);
+		post(server, "/session/create", create_session);
+		post(server, "/session/accept", accept_session);
+		post(server, "/session/relay", relay_message);
+		post(server, "/message/read", read_receipt);
+		post(server, "/session/extend", extend_session);
+		post(server, "/session/close", close_session);
+		post(server, "/inbox/poll", poll_inbox);
+		post(server, "/emergency/stop", emergency_stop);
+
+		std::thread(cleanup_loop).detach();
+		std::cout << "mist server listening on " << config.host << ":" << config.port << std::endl;
+		if (!server.listen(config.host, config.port)) {
+			std::cerr << "failed to bind " << config.host << ":" << config.port << std::endl;
+			return 2;
+		}
+		return 0;
+	}
+	catch (const std::exception& error) {
+		std::cerr << error.what() << std::endl;
+		return 1;
+	}
+}

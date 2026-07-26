@@ -1,0 +1,13 @@
+build/
+out/
+.vs/
+.cache/
+node_modules/
+*.log
+*.user
+*.suo
+*.obj
+*.exe
+*.pdb
+*.ilk
+tmp/

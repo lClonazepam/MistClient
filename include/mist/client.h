@@ -1,0 +1,84 @@
+#pragma once
+
+#include "mist/crypto.h"
+#include "mist/totp.h"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace mist {
+
+struct ClientSession {
+	std::string id;
+	std::string peer_temp_id;
+	std::vector<std::uint8_t> aes_key;
+	std::int64_t expires_at = 0;
+	int max_messages = 0;
+};
+
+struct ClientIdentity {
+	std::string client_id;
+	std::string temp_id;
+	std::int64_t expires_at = 0;
+};
+
+class Client {
+public:
+	using EventHandler = std::function<void(const Json&)>;
+	using ErrorHandler = std::function<void(const std::string&)>;
+
+	Client(std::string server, EventHandler on_event = {}, ErrorHandler on_error = {});
+	~Client();
+
+	Client(const Client&) = delete;
+	Client& operator=(const Client&) = delete;
+
+	void start();
+	void stop();
+	void rotate_identity();
+	Json generate_key();
+	Json redeem_key(const std::string& key);
+	Json request_session(const std::string& target_temp_id, int ttl_ms = 600000, int max_messages = 20);
+	Json answer_session(const std::string& session_id, bool accept);
+	Json send_message(const std::string& session_id, const std::string& text, bool burn_after_read = false);
+	void acknowledge_message(const std::string& session_id, const std::string& message_id);
+	TotpBinding totp_binding() const;
+	std::string totp_setup_uri() const;
+	bool confirm_totp_binding(const std::string& code);
+	void reset_totp_binding();
+	void emergency_stop();
+
+	ClientIdentity identity() const;
+	std::vector<ClientSession> sessions() const;
+
+private:
+	Json post_json(const std::string& path, const Json& body);
+	void refresh_identity(bool rotate);
+	void poll_loop();
+	void handle_event(Json event);
+	void emit_event(const Json& event) const;
+	void emit_error(const std::string& error) const;
+
+	mutable std::mutex mutex_;
+	std::string server_;
+	std::string client_id_;
+	KeyPair keypair_;
+	TotpBinding totp_binding_;
+	std::string temp_id_;
+	std::int64_t temp_expires_at_ = 0;
+	std::map<std::string, Json> pending_offers_;
+	std::map<std::string, ClientSession> sessions_;
+	EventHandler on_event_;
+	ErrorHandler on_error_;
+	std::atomic<bool> running_{false};
+	std::atomic<bool> stopped_{false};
+	std::thread poller_;
+};
+
+}

@@ -1,0 +1,35 @@
+services:
+  mist-mvp-server:
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+    image: mist-mvp-server-cpp:0.1.0
+    container_name: mist-mvp-server
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: "1.0"
+    environment:
+      PORT: "18080"
+      HOST: "0.0.0.0"
+    ports:
+      - "18080:18080/tcp"
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    networks:
+      - mist_runtime
+    logging:
+      driver: json-file
+      options:
+        max-size: 2m
+        max-file: "3"
+
+networks:
+  mist_runtime:
+    name: mist_runtime

@@ -1,0 +1,581 @@
+#include "mist/client.h"
+
+#include <windows.h>
+#include <commctrl.h>
+
+#include <qrcodegen.hpp>
+
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr UINT kEventMessage = WM_APP + 1;
+constexpr UINT kErrorMessage = WM_APP + 2;
+
+enum ControlId {
+	kTempId = 100,
+		kSyncId,
+		kCopyId,
+		kSetup2fa,
+		kKey,
+		kGenerateKey,
+		kRedeemKey,
+		kTargetId,
+		kConnect,
+		kSessionId,
+		kAccept,
+		kDecline,
+		kMessage,
+		kSend,
+		kBurn,
+		kLog,
+		kLanguage,
+		kEmergencyStop,
+		kQrCode = 300,
+		kSetupSecret,
+		kCopySecret,
+		kCopyUri,
+		kVerifyCode,
+		kVerifyBinding,
+		kResetBinding
+};
+
+struct App {
+	HWND window = nullptr;
+	HWND setup_window = nullptr;
+	HWND temp_id = nullptr;
+	HWND key = nullptr;
+	HWND target_id = nullptr;
+	HWND session_id = nullptr;
+	HWND message = nullptr;
+	HWND log = nullptr;
+	HWND setup_secret = nullptr;
+	HWND verify_code = nullptr;
+	HFONT font = nullptr;
+	std::vector<unsigned char> qr_modules;
+	int qr_size = 0;
+	bool chinese = false;
+	std::unique_ptr<mist::Client> client;
+};
+
+App app;
+
+const wchar_t* tr(const wchar_t* english, const wchar_t* chinese) {
+	return app.chinese ? chinese : english;
+}
+
+std::wstring widen(const std::string& value) {
+	if (value.empty()) return {};
+	const int size = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
+	std::wstring result(size, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), size);
+	return result;
+}
+
+std::string narrow(const std::wstring& value) {
+	if (value.empty()) return {};
+	const int size = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+	std::string result(size, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), size, nullptr, nullptr);
+	return result;
+}
+
+std::wstring text(HWND control) {
+	const int length = GetWindowTextLengthW(control);
+	std::wstring result(length + 1, L'\0');
+	GetWindowTextW(control, result.data(), length + 1);
+	result.resize(length);
+	return result;
+}
+
+void set_text(HWND control, const std::string& value) {
+	SetWindowTextW(control, widen(value).c_str());
+}
+
+void append_log(const std::wstring& line) {
+	if (!app.log) return;
+	const int length = GetWindowTextLengthW(app.log);
+	SendMessageW(app.log, EM_SETSEL, length, length);
+	const std::wstring value = (length ? L"\r\n" : L"") + line;
+	SendMessageW(app.log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(value.c_str()));
+}
+
+HWND create_control(HWND parent, const wchar_t* klass, const wchar_t* value, DWORD style, int id) {
+	HWND handle = CreateWindowExW(
+		lstrcmpW(klass, WC_EDITW) == 0 ? WS_EX_CLIENTEDGE : 0,
+		klass, value, WS_CHILD | WS_VISIBLE | style,
+		0, 0, 100, 28, parent,
+		reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+		GetModuleHandleW(nullptr), nullptr);
+	SendMessageW(handle, WM_SETFONT, reinterpret_cast<WPARAM>(app.font), TRUE);
+	return handle;
+}
+
+void copy_to_clipboard(const std::wstring& value) {
+	if (!OpenClipboard(app.window)) return;
+	EmptyClipboard();
+	const SIZE_T bytes = (value.size() + 1) * sizeof(wchar_t);
+	HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+	if (memory) {
+		void* target = GlobalLock(memory);
+		memcpy(target, value.c_str(), bytes);
+		GlobalUnlock(memory);
+		SetClipboardData(CF_UNICODETEXT, memory);
+	}
+	CloseClipboard();
+}
+
+void set_label(HWND parent, int id, const wchar_t* english, const wchar_t* chinese) {
+	SetWindowTextW(GetDlgItem(parent, id), tr(english, chinese));
+}
+
+void apply_language() {
+	SetWindowTextW(app.window, app.chinese ? L"MIST - 私密通信" : L"MIST - Private Relay");
+	set_label(app.window, 200, L"Live ID", L"实时 ID");
+	set_label(app.window, 201, L"One-time key", L"一次性密钥");
+	set_label(app.window, 202, L"Target ID", L"对方 ID");
+	set_label(app.window, 203, L"Session", L"会话");
+	set_label(app.window, 204, L"Message", L"消息");
+	set_label(app.window, kCopyId, L"Copy", L"复制");
+	set_label(app.window, kSyncId, L"Sync", L"同步");
+	set_label(app.window, kSetup2fa, L"2FA setup", L"绑定 2FA");
+	set_label(app.window, kGenerateKey, L"Generate", L"生成");
+	set_label(app.window, kRedeemKey, L"Redeem", L"兑换");
+	set_label(app.window, kConnect, L"Connect", L"连接");
+	set_label(app.window, kAccept, L"Accept", L"接受");
+	set_label(app.window, kDecline, L"Decline", L"拒绝");
+	set_label(app.window, kSend, L"Send", L"发送");
+	set_label(app.window, kBurn, L"Burn", L"焚毁发送");
+	set_label(app.window, kLanguage, L"中文", L"English");
+	set_label(app.window, kEmergencyStop, L"Emergency stop", L"紧急断传");
+
+	if (app.setup_window) {
+		SetWindowTextW(app.setup_window, tr(L"Bind authenticator", L"绑定验证器"));
+		set_label(app.setup_window, 400, L"Scan with Ente Auth or another TOTP app", L"使用 Ente Auth 或其他 TOTP 应用扫码");
+		set_label(app.setup_window, 401, L"Manual setup key", L"手动绑定密钥");
+		set_label(app.setup_window, kCopySecret, L"Copy key", L"复制密钥");
+		set_label(app.setup_window, kCopyUri, L"Copy URI", L"复制 URI");
+		set_label(app.setup_window, 402, L"Enter the current 6-digit code to confirm", L"输入验证器当前 6 位代码完成确认");
+		set_label(app.setup_window, kVerifyBinding, L"Verify and bind", L"验证并绑定");
+		set_label(app.setup_window, kResetBinding, L"Replace binding", L"更换绑定");
+	}
+}
+
+void layout_controls(int width, int height) {
+	const int margin = 18;
+	const int label_width = 92;
+	const int button_width = 96;
+	const int gap = 8;
+	const int field_x = margin + label_width;
+	const int field_width = width - field_x - margin - button_width * 2 - gap * 2;
+	const int id_field_width = width - field_x - margin - button_width * 3 - gap * 3;
+	int y = 18;
+	auto move = [](int id, int x, int top, int w, int h = 28) {
+		MoveWindow(GetDlgItem(app.window, id), x, top, w, h, TRUE);
+	};
+	auto label = [&](int id, int top) { move(id, margin, top + 5, label_width - gap, 22); };
+
+	label(200, y);
+	move(kTempId, field_x, y, id_field_width);
+	move(kCopyId, field_x + id_field_width + gap, y, button_width);
+	move(kSyncId, field_x + id_field_width + gap * 2 + button_width, y, button_width);
+	move(kSetup2fa, field_x + id_field_width + gap * 3 + button_width * 2, y, button_width);
+	y += 38;
+
+	label(201, y);
+	move(kKey, field_x, y, field_width);
+	move(kGenerateKey, field_x + field_width + gap, y, button_width);
+	move(kRedeemKey, field_x + field_width + gap * 2 + button_width, y, button_width);
+	y += 38;
+
+	label(202, y);
+	move(kTargetId, field_x, y, field_width + button_width + gap);
+	move(kConnect, field_x + field_width + gap * 2 + button_width, y, button_width);
+	y += 38;
+
+	label(203, y);
+	move(kSessionId, field_x, y, field_width);
+	move(kAccept, field_x + field_width + gap, y, button_width);
+	move(kDecline, field_x + field_width + gap * 2 + button_width, y, button_width);
+	y += 38;
+
+	label(204, y);
+	move(kMessage, field_x, y, field_width);
+	move(kSend, field_x + field_width + gap, y, button_width);
+	move(kBurn, field_x + field_width + gap * 2 + button_width, y, button_width);
+	y += 42;
+
+	move(kLog, margin, y, width - margin * 2, height - y - 60);
+	move(kLanguage, margin, height - 42, 100, 28);
+	move(kEmergencyStop, width - margin - 150, height - 42, 150, 28);
+}
+
+void update_qr_code() {
+	if (!app.client) return;
+	const auto qr = qrcodegen::QrCode::encodeText(app.client->totp_setup_uri().c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+	app.qr_size = qr.getSize();
+	app.qr_modules.assign(app.qr_size * app.qr_size, 0);
+	for (int y = 0; y < app.qr_size; ++y) {
+		for (int x = 0; x < app.qr_size; ++x) {
+			app.qr_modules[y * app.qr_size + x] = qr.getModule(x, y) ? 1 : 0;
+		}
+	}
+	if (app.setup_window) {
+		set_text(app.setup_secret, app.client->totp_binding().secret_base32);
+		InvalidateRect(GetDlgItem(app.setup_window, kQrCode), nullptr, TRUE);
+	}
+}
+
+void draw_qr(const DRAWITEMSTRUCT* item) {
+	RECT bounds = item->rcItem;
+	FillRect(item->hDC, &bounds, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+	if (app.qr_size <= 0) return;
+	const int quiet = 4;
+	const int total = app.qr_size + quiet * 2;
+	const int scale = min((bounds.right - bounds.left) / total, (bounds.bottom - bounds.top) / total);
+	const int origin_x = bounds.left + ((bounds.right - bounds.left) - total * scale) / 2 + quiet * scale;
+	const int origin_y = bounds.top + ((bounds.bottom - bounds.top) - total * scale) / 2 + quiet * scale;
+	HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+	for (int y = 0; y < app.qr_size; ++y) {
+		for (int x = 0; x < app.qr_size; ++x) {
+			if (!app.qr_modules[y * app.qr_size + x]) continue;
+			RECT module{origin_x + x * scale, origin_y + y * scale,
+				origin_x + (x + 1) * scale, origin_y + (y + 1) * scale};
+			FillRect(item->hDC, &module, black);
+		}
+	}
+}
+
+void show_setup_window();
+
+void post_event(const mist::Json& event) {
+	PostMessageW(app.window, kEventMessage, 0, reinterpret_cast<LPARAM>(new mist::Json(event)));
+}
+
+void post_error(const std::string& error) {
+	PostMessageW(app.window, kErrorMessage, 0, reinterpret_cast<LPARAM>(new std::string(error)));
+}
+
+void update_identity() {
+	if (app.client) set_text(app.temp_id, app.client->identity().temp_id);
+}
+
+void run_command(int id) {
+	try {
+		if (id == kSyncId) {
+			app.client->rotate_identity();
+			update_identity();
+			append_log(tr(L"Live ID synchronized.", L"实时 ID 已同步。"));
+		}
+		else if (id == kCopyId) {
+			copy_to_clipboard(text(app.temp_id));
+			append_log(tr(L"Live ID copied.", L"实时 ID 已复制。"));
+		}
+		else if (id == kSetup2fa) {
+			show_setup_window();
+		}
+		else if (id == kGenerateKey) {
+			set_text(app.key, app.client->generate_key()["one_time_key"].get<std::string>());
+			append_log(tr(L"One-time key generated.", L"一次性密钥已生成。"));
+		}
+		else if (id == kRedeemKey) {
+			const auto result = app.client->redeem_key(narrow(text(app.key)));
+			set_text(app.target_id, result["identity"]["temp_id"].get<std::string>());
+			append_log(tr(L"One-time key redeemed.", L"一次性密钥已兑换。"));
+		}
+		else if (id == kConnect) {
+			const auto result = app.client->request_session(narrow(text(app.target_id)));
+			set_text(app.session_id, result["session_id"].get<std::string>());
+			append_log(tr(L"Connection request sent.", L"连接请求已发送。"));
+		}
+		else if (id == kAccept || id == kDecline) {
+			const bool accept = id == kAccept;
+			app.client->answer_session(narrow(text(app.session_id)), accept);
+			append_log(accept ? tr(L"Session accepted.", L"会话已接受。") : tr(L"Session declined.", L"会话已拒绝。"));
+		}
+		else if (id == kSend || id == kBurn) {
+			const bool burn = id == kBurn;
+			app.client->send_message(narrow(text(app.session_id)), narrow(text(app.message)), burn);
+			SetWindowTextW(app.message, L"");
+			append_log(burn ? tr(L"Burn message sent.", L"阅后即焚消息已发送。") : tr(L"Message sent.", L"消息已发送。"));
+		}
+		else if (id == kLanguage) {
+			app.chinese = !app.chinese;
+			apply_language();
+		}
+		else if (id == kEmergencyStop) {
+			app.client->emergency_stop();
+			SetWindowTextW(app.temp_id, L"");
+			SetWindowTextW(app.session_id, L"");
+			append_log(tr(L"Emergency stop enabled. Restart to resume.", L"紧急断传已启用，重启客户端后恢复。"));
+		}
+	}
+	catch (const std::exception& error) {
+		append_log(std::wstring(tr(L"Error: ", L"错误：")) + widen(error.what()));
+	}
+}
+
+void handle_event(const mist::Json& event) {
+	const std::string type = event.value("type", "");
+	const std::string session = event.value("session_id", "");
+	if (type == "identity_updated") {
+		set_text(app.temp_id, event.value("temp_id", ""));
+	}
+	else if (type == "totp_binding_required") {
+		SetWindowTextW(app.temp_id, L"");
+		update_qr_code();
+		show_setup_window();
+	}
+	else if (type == "totp_confirmed") {
+		update_identity();
+		append_log(tr(L"Authenticator binding confirmed.", L"验证器绑定已确认。"));
+	}
+	else if (type == "session_offer") {
+		set_text(app.session_id, session);
+		append_log(std::wstring(tr(L"Incoming request from ", L"收到连接请求，来自 ")) + widen(event.value("from_temp_id", "?")));
+	}
+	else if (type == "session_accepted" || type == "session_ready") {
+		set_text(app.session_id, session);
+		append_log(std::wstring(tr(L"Session active: ", L"会话已建立：")) + widen(session));
+	}
+	else if (type == "message") {
+		const auto& payload = event["payload"];
+		const bool burn = payload.value("burn_after_read", false);
+		if (burn) {
+			MessageBoxW(app.window, widen(payload.value("text", "")).c_str(), tr(L"Burn message", L"阅后即焚消息"), MB_OK | MB_ICONINFORMATION);
+			append_log(tr(L"Burn message read and cleared.", L"阅后即焚消息已读取并清除。"));
+		}
+		else {
+			append_log(std::wstring(tr(L"Message: ", L"消息：")) + widen(payload.value("text", "")));
+		}
+		try {
+			app.client->acknowledge_message(session, event.value("message_id", ""));
+		}
+		catch (const std::exception& error) {
+			append_log(std::wstring(tr(L"Read receipt failed: ", L"已读回执失败：")) + widen(error.what()));
+		}
+	}
+	else if (type == "message_read") {
+		append_log(tr(L"Message was read.", L"对方已读。"));
+	}
+	else if (type == "session_declined") {
+		append_log(tr(L"Session declined.", L"对方已拒绝会话。"));
+	}
+	else if (type == "session_warning") {
+		append_log(tr(L"Session is near its limit.", L"会话即将达到限制。"));
+	}
+	else if (type == "session_closed") {
+		append_log(std::wstring(tr(L"Session closed: ", L"会话已关闭：")) + widen(event.value("reason", "")));
+	}
+}
+
+LRESULT CALLBACK setup_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+	if (message == WM_CREATE) {
+		app.setup_window = window;
+		create_control(window, WC_STATICW, L"", SS_CENTER, 400);
+		create_control(window, WC_STATICW, L"", SS_OWNERDRAW, kQrCode);
+		create_control(window, WC_STATICW, L"", SS_LEFT, 401);
+		app.setup_secret = create_control(window, WC_EDITW, L"", ES_AUTOHSCROLL | ES_READONLY, kSetupSecret);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kCopySecret);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kCopyUri);
+		create_control(window, WC_STATICW, L"", SS_CENTER, 402);
+		app.verify_code = create_control(window, WC_EDITW, L"", ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL, kVerifyCode);
+		SendMessageW(app.verify_code, EM_SETLIMITTEXT, 6, 0);
+		create_control(window, WC_BUTTONW, L"", BS_DEFPUSHBUTTON, kVerifyBinding);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kResetBinding);
+		MoveWindow(GetDlgItem(window, 400), 20, 14, 380, 24, TRUE);
+		MoveWindow(GetDlgItem(window, kQrCode), 110, 44, 200, 200, TRUE);
+		MoveWindow(GetDlgItem(window, 401), 20, 252, 380, 22, TRUE);
+		MoveWindow(app.setup_secret, 20, 276, 380, 28, TRUE);
+		MoveWindow(GetDlgItem(window, kCopySecret), 20, 312, 115, 28, TRUE);
+		MoveWindow(GetDlgItem(window, kCopyUri), 143, 312, 115, 28, TRUE);
+		MoveWindow(GetDlgItem(window, kResetBinding), 266, 312, 134, 28, TRUE);
+		MoveWindow(GetDlgItem(window, 402), 20, 352, 380, 22, TRUE);
+		MoveWindow(app.verify_code, 84, 380, 120, 30, TRUE);
+		MoveWindow(GetDlgItem(window, kVerifyBinding), 212, 380, 150, 30, TRUE);
+		apply_language();
+		update_qr_code();
+		return 0;
+	}
+	if (message == WM_DRAWITEM && wparam == kQrCode) {
+		draw_qr(reinterpret_cast<DRAWITEMSTRUCT*>(lparam));
+		return TRUE;
+	}
+	if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
+		const int id = LOWORD(wparam);
+		try {
+			if (id == kCopySecret) {
+				copy_to_clipboard(text(app.setup_secret));
+			}
+			else if (id == kCopyUri) {
+				copy_to_clipboard(widen(app.client->totp_setup_uri()));
+			}
+			else if (id == kVerifyBinding) {
+				if (app.client->confirm_totp_binding(narrow(text(app.verify_code)))) {
+					update_identity();
+					MessageBoxW(window, tr(L"Authenticator binding confirmed.", L"验证器绑定成功。"), L"MIST", MB_OK | MB_ICONINFORMATION);
+					DestroyWindow(window);
+				}
+				else {
+					MessageBoxW(window, tr(L"The code is invalid or expired.", L"验证码错误或已过期。"), L"MIST", MB_OK | MB_ICONWARNING);
+				}
+			}
+			else if (id == kResetBinding) {
+				const int answer = MessageBoxW(window,
+					tr(L"Replace the current secret and revoke its live ID?", L"更换当前密钥并撤销对应实时 ID？"),
+					L"MIST", MB_YESNO | MB_ICONWARNING);
+				if (answer == IDYES) {
+					app.client->reset_totp_binding();
+					SetWindowTextW(app.verify_code, L"");
+					update_qr_code();
+					update_identity();
+				}
+			}
+		}
+		catch (const std::exception& error) {
+			MessageBoxW(window, widen(error.what()).c_str(), L"MIST", MB_OK | MB_ICONERROR);
+		}
+		return 0;
+	}
+	if (message == WM_DESTROY) {
+		app.setup_window = nullptr;
+		app.setup_secret = nullptr;
+		app.verify_code = nullptr;
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+void show_setup_window() {
+	if (!app.setup_window) {
+		app.setup_window = CreateWindowExW(
+			WS_EX_DLGMODALFRAME, L"MistTotpWindow", L"MIST",
+			WS_CAPTION | WS_SYSMENU,
+			CW_USEDEFAULT, CW_USEDEFAULT, 438, 460,
+			app.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+	}
+	ShowWindow(app.setup_window, SW_SHOW);
+	SetForegroundWindow(app.setup_window);
+	update_qr_code();
+}
+
+LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+	if (message == WM_CREATE) {
+		app.window = window;
+		app.font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+			OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+			DEFAULT_PITCH, L"Segoe UI");
+		create_control(window, WC_STATICW, L"", SS_LEFT, 200);
+		app.temp_id = create_control(window, WC_EDITW, L"", ES_AUTOHSCROLL | ES_READONLY, kTempId);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kCopyId);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kSyncId);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kSetup2fa);
+		create_control(window, WC_STATICW, L"", SS_LEFT, 201);
+		app.key = create_control(window, WC_EDITW, L"", ES_AUTOHSCROLL, kKey);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kGenerateKey);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kRedeemKey);
+		create_control(window, WC_STATICW, L"", SS_LEFT, 202);
+		app.target_id = create_control(window, WC_EDITW, L"", ES_AUTOHSCROLL, kTargetId);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kConnect);
+		create_control(window, WC_STATICW, L"", SS_LEFT, 203);
+		app.session_id = create_control(window, WC_EDITW, L"", ES_AUTOHSCROLL, kSessionId);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kAccept);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kDecline);
+		create_control(window, WC_STATICW, L"", SS_LEFT, 204);
+		app.message = create_control(window, WC_EDITW, L"", ES_AUTOHSCROLL, kMessage);
+		create_control(window, WC_BUTTONW, L"", BS_DEFPUSHBUTTON, kSend);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kBurn);
+		app.log = create_control(window, WC_EDITW, L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, kLog);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kLanguage);
+		create_control(window, WC_BUTTONW, L"", BS_PUSHBUTTON, kEmergencyStop);
+		apply_language();
+		return 0;
+	}
+	if (message == WM_SIZE) {
+		layout_controls(LOWORD(lparam), HIWORD(lparam));
+		return 0;
+	}
+	if (message == WM_GETMINMAXINFO) {
+		reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = POINT{760, 560};
+		return 0;
+	}
+	if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
+		run_command(LOWORD(wparam));
+		return 0;
+	}
+	if (message == kEventMessage) {
+		std::unique_ptr<mist::Json> event(reinterpret_cast<mist::Json*>(lparam));
+		handle_event(*event);
+		return 0;
+	}
+	if (message == kErrorMessage) {
+		std::unique_ptr<std::string> error(reinterpret_cast<std::string*>(lparam));
+		append_log(std::wstring(tr(L"Network: ", L"网络：")) + widen(*error));
+		return 0;
+	}
+	if (message == WM_DESTROY) {
+		if (app.setup_window) DestroyWindow(app.setup_window);
+		if (app.client) app.client->stop();
+		if (app.font) DeleteObject(app.font);
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+}
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+	InitCommonControls();
+	WNDCLASSEXW main_class{sizeof(WNDCLASSEXW)};
+	main_class.lpfnWndProc = window_proc;
+	main_class.hInstance = instance;
+	main_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	main_class.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+	main_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+	main_class.lpszClassName = L"MistClientWindow";
+	RegisterClassExW(&main_class);
+
+	WNDCLASSEXW setup_class = main_class;
+	setup_class.lpfnWndProc = setup_proc;
+	setup_class.lpszClassName = L"MistTotpWindow";
+	setup_class.hIcon = nullptr;
+	RegisterClassExW(&setup_class);
+
+	HWND window = CreateWindowExW(
+		0, main_class.lpszClassName, L"MIST", WS_OVERLAPPEDWINDOW,
+		CW_USEDEFAULT, CW_USEDEFAULT, 860, 620,
+		nullptr, nullptr, instance, nullptr);
+	if (!window) return 1;
+	ShowWindow(window, show);
+	UpdateWindow(window);
+
+	try {
+		const char* configured = std::getenv("MIST_SERVER_URL");
+		const std::string server = configured ? configured : "http://93.127.141.226:10054";
+		app.client = std::make_unique<mist::Client>(server, post_event, post_error);
+		app.client->start();
+		update_identity();
+		append_log(std::wstring(tr(L"Connected to ", L"已连接至 ")) + widen(server));
+		if (!app.client->totp_binding().confirmed) {
+			append_log(tr(L"Authenticator binding is required before going online.", L"上线前需要先绑定验证器。"));
+			show_setup_window();
+		}
+	}
+	catch (const std::exception& error) {
+		append_log(std::wstring(tr(L"Startup failed: ", L"启动失败：")) + widen(error.what()));
+	}
+
+	MSG message{};
+	while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	app.client.reset();
+	return static_cast<int>(message.wParam);
+}
