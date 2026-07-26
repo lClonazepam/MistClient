@@ -20,6 +20,7 @@ struct ClientSession {
 	std::vector<std::uint8_t> aes_key;
 	std::int64_t expires_at = 0;
 	int max_messages = 0;
+	bool keep_alive = false;
 };
 
 struct ClientIdentity {
@@ -44,10 +45,15 @@ public:
 	void rotate_identity();
 	Json generate_key();
 	Json redeem_key(const std::string& key);
-	Json request_session(const std::string& target_temp_id, int ttl_ms = 600000, int max_messages = 20);
+	// Default is one-shot session: one ciphertext then auto-close unless keep_alive is true.
+	Json request_session(const std::string& target_temp_id, bool keep_alive = false,
+		int ttl_ms = 600000, int max_messages = 0);
 	Json answer_session(const std::string& session_id, bool accept);
-	Json send_message(const std::string& session_id, const std::string& text, bool burn_after_read = false);
+	Json send_message(const std::string& session_id, const std::string& text,
+		bool burn_after_read = false, int burn_after_seconds = 0);
 	void acknowledge_message(const std::string& session_id, const std::string& message_id);
+	Json close_session(const std::string& session_id, const std::string& reason = "closed");
+	void clear_local_session(const std::string& session_id = {});
 	TotpBinding totp_binding() const;
 	std::string totp_setup_uri() const;
 	bool confirm_totp_binding(const std::string& code);
@@ -62,6 +68,8 @@ private:
 	void refresh_identity(bool rotate);
 	void poll_loop();
 	void handle_event(Json event);
+	void activate_session_locked(const std::string& session_id, const std::string& peer_temp_id,
+		const Json& peer_public_key, std::int64_t expires_at, int max_messages, bool keep_alive);
 	void emit_event(const Json& event) const;
 	void emit_error(const std::string& error) const;
 

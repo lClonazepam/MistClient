@@ -20,11 +20,14 @@ void printhelp() {
 		<< "  rotate\n"
 		<< "  key\n"
 		<< "  redeem <one-time-key>\n"
-		<< "  connect <temp-id>\n"
+		<< "  connect <temp-id> [keep]\n"
+<< "  convenience <one-time-key>\n"
 		<< "  accept <session-id>\n"
 		<< "  decline <session-id>\n"
 		<< "  send <session-id> <text>\n"
-		<< "  burn <session-id> <text>\n"
+		<< "  burn <session-id> [seconds] <text>\n"
+		<< "  close [session-id]\n"
+		<< "  clear [session-id]\n"
 		<< "  sessions\n"
 		<< "  stop\n"
 		<< "  quit\n";
@@ -53,7 +56,11 @@ void printevent(mist::Client& client, const mist::Json& event) {
 	else if (type == "message") {
 		const auto& payload = event["payload"];
 		std::cout << "Message on " << event.value("session_id", "") << ": " << payload.value("text", "") << '\n';
-		if (payload.value("burn_after_read", false)) std::cout << "Burn-after-read message.\n";
+		if (payload.value("burn_after_read", false)) {
+			const int seconds = payload.value("burn_after_seconds", 0);
+			if (seconds > 0) std::cout << "Burn-after-read message (" << seconds << "s).\n";
+			else std::cout << "Burn-after-read message.\n";
+		}
 		try {
 			client.acknowledge_message(event.value("session_id", ""), event.value("message_id", ""));
 		}
@@ -97,6 +104,8 @@ int main(int argc, char** argv) {
 			std::cout << "Authenticator binding required. Use 2fa, scan or enter the key, then verify the current code.\n";
 		}
 		printhelp();
+		std::cout << "Default sessions are one-shot: one message then disconnect.\n";
+		std::cout << "Convenience mode: receiver Generate key, sender uses convenience <key>.\n";
 
 		std::string line;
 		printprompt();
@@ -147,8 +156,23 @@ int main(int argc, char** argv) {
 				}
 				else if (command == "connect") {
 					std::string temp_id;
-					input >> temp_id;
-					std::cout << "Session request sent: " << client.request_session(temp_id)["session_id"].get<std::string>() << '\n';
+					std::string mode;
+					input >> temp_id >> mode;
+					const bool keep = (mode == "keep" || mode == "persist");
+					std::cout << "Session request sent: " << client.request_session(temp_id, keep)["session_id"].get<std::string>()
+						<< (keep ? " (keep-alive)\n" : " (one-shot)\n");
+				}
+				else if (command == "convenience") {
+					std::string key;
+					std::string mode;
+					input >> key >> mode;
+					const auto redeemed = client.redeem_key(key);
+					const std::string temp_id = redeemed["identity"]["temp_id"].get<std::string>();
+					const bool keep = (mode == "keep" || mode == "persist");
+					const auto created = client.request_session(temp_id, keep);
+					std::cout << "Convenience mode: redeemed " << temp_id
+						<< ", session " << created["session_id"].get<std::string>()
+						<< (keep ? " (keep-alive)\n" : " (one-shot)\n");
 				}
 				else if (command == "accept" || command == "decline") {
 					std::string session_id;
@@ -156,14 +180,52 @@ int main(int argc, char** argv) {
 					const auto result = client.answer_session(session_id, command == "accept");
 					std::cout << "Session " << result.value("status", "") << ": " << session_id << '\n';
 				}
-				else if (command == "send" || command == "burn") {
+				else if (command == "send") {
 					std::string session_id;
 					input >> session_id;
 					std::string text;
 					std::getline(input, text);
 					if (!text.empty() && text.front() == ' ') text.erase(text.begin());
-					const auto result = client.send_message(session_id, text, command == "burn");
+					const auto result = client.send_message(session_id, text, false, 0);
 					std::cout << "Sent message: " << result["message_id"].get<std::string>() << '\n';
+				}
+				else if (command == "burn") {
+					std::string session_id;
+					input >> session_id;
+					std::string maybe_seconds;
+					input >> maybe_seconds;
+					int burn_seconds = 0;
+					std::string text;
+					if (!maybe_seconds.empty() && maybe_seconds.find_first_not_of("0123456789") == std::string::npos) {
+						burn_seconds = std::stoi(maybe_seconds);
+						std::getline(input, text);
+					}
+					else {
+						text = maybe_seconds;
+						std::string rest;
+						std::getline(input, rest);
+						if (!rest.empty()) text += rest;
+					}
+					if (!text.empty() && text.front() == ' ') text.erase(text.begin());
+					const auto result = client.send_message(session_id, text, true, burn_seconds);
+					std::cout << "Sent burn message: " << result["message_id"].get<std::string>() << '\n';
+				}
+				else if (command == "close") {
+					std::string session_id;
+					input >> session_id;
+					if (session_id.empty()) {
+						const auto sessions = client.sessions();
+						if (sessions.empty()) throw std::runtime_error("no_active_session");
+						session_id = sessions.front().id;
+					}
+					client.close_session(session_id, "user_closed");
+					std::cout << "Session closed: " << session_id << '\n';
+				}
+				else if (command == "clear") {
+					std::string session_id;
+					input >> session_id;
+					client.clear_local_session(session_id);
+					std::cout << (session_id.empty() ? "All local sessions cleared.\n" : "Local session cleared.\n");
 				}
 				else if (command == "sessions") {
 					const auto sessions = client.sessions();

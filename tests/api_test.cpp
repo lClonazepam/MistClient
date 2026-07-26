@@ -109,7 +109,9 @@ int main(int argc, char** argv) {
 
 		const auto bob_offer_events = api.post("/inbox/poll", Json{{"client_id", bob_id}})["events"];
 		require(has_event(bob_offer_events, "session_offer"), "session_offer_missing");
-		api.post("/session/accept", Json{{"client_id", bob_id}, {"session_id", session_id}, {"accept", true}});
+		const auto accepted_now = api.post("/session/accept", Json{{"client_id", bob_id}, {"session_id", session_id}, {"accept", true}});
+		require(accepted_now.value("status", "") == "active", "accept_status_failed");
+		require(accepted_now.contains("public_key"), "accept_public_key_missing");
 		api.post("/session/accept", Json{{"client_id", bob_id}, {"session_id", session_id}, {"accept", true}}, 422);
 
 		const auto alice_ready_events = api.post("/inbox/poll", Json{{"client_id", alice_id}})["events"];

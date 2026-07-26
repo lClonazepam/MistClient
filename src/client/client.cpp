@@ -89,10 +89,22 @@ std::string unprotect_binding(const std::string& value) {
 void save_totp_binding(const TotpBinding& binding) {
 	const Json data{{"prefix", binding.prefix}, {"secret", binding.secret_base32}, {"confirmed", binding.confirmed}};
 	const auto path = totp_binding_path();
-	std::ofstream output(path, std::ios::binary | std::ios::trunc);
-	if (!output) throw std::runtime_error("totp_binding_write_failed");
-	output << protect_binding(data.dump());
-	output.close();
+	const auto temp_path = path.string() + ".tmp";
+	// Protect first so a DPAPI failure cannot truncate the real binding file.
+	const std::string protected_value = protect_binding(data.dump());
+	{
+		std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+		if (!output) throw std::runtime_error("totp_binding_write_failed");
+		output << protected_value;
+		if (!output.good()) throw std::runtime_error("totp_binding_write_failed");
+	}
+	std::error_code error;
+	std::filesystem::rename(temp_path, path, error);
+	if (error) {
+		std::filesystem::remove(path, error);
+		std::filesystem::rename(temp_path, path, error);
+		if (error) throw std::runtime_error("totp_binding_write_failed");
+	}
 #ifndef _WIN32
 	chmod(path.string().c_str(), S_IRUSR | S_IWUSR);
 #endif
@@ -101,18 +113,26 @@ void save_totp_binding(const TotpBinding& binding) {
 TotpBinding load_or_create_totp_binding() {
 	const auto path = totp_binding_path();
 	if (std::filesystem::exists(path)) {
-		std::ifstream input(path, std::ios::binary);
-		const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-		const Json data = Json::parse(unprotect_binding(stored));
-		TotpBinding binding{
-			data.at("prefix").get<std::string>(),
+		try {
+			std::ifstream input(path, std::ios::binary);
+			const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			if (stored.empty()) throw std::runtime_error("totp_binding_empty");
+			const Json data = Json::parse(unprotect_binding(stored));
+			TotpBinding binding{
+				data.at("prefix").get<std::string>(),
 				data.at("secret").get<std::string>(),
 				data.value("confirmed", false)
-		};
-		if (binding.prefix.size() != 4 || base32_decode(binding.secret_base32).size() < 20) {
-			throw std::runtime_error("totp_binding_invalid");
+			};
+			if (binding.prefix.size() != 4 || base32_decode(binding.secret_base32).size() < 20) {
+				throw std::runtime_error("totp_binding_invalid");
+			}
+			return binding;
 		}
-		return binding;
+		catch (...) {
+			// Corrupted/empty files (e.g. previous DPAPI failure mid-write) are recreated.
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
 	}
 	TotpBinding binding = create_totp_binding();
 	save_totp_binding(binding);
@@ -203,29 +223,77 @@ Json Client::redeem_key(const std::string& key) {
 	return post_json("/key/redeem", Json{{"one_time_key", key}});
 }
 
-Json Client::request_session(const std::string& target_temp_id, int ttl_ms, int max_messages) {
+Json Client::request_session(const std::string& target_temp_id, bool keep_alive, int ttl_ms, int max_messages) {
+	if (max_messages <= 0) max_messages = keep_alive ? 20 : 1;
+	if (ttl_ms <= 0) ttl_ms = keep_alive ? 600000 : 120000;
 	return post_json("/session/create", Json{
 		{"client_id", client_id_},
-			{"target_temp_id", target_temp_id},
-			{"preview", Json{{"kind", "text"}, {"size", 0}}},
-			{"policy", Json{{"ttl_ms", ttl_ms}, {"max_messages", max_messages}}}
+		{"target_temp_id", target_temp_id},
+		{"preview", Json{{"kind", "text"}, {"size", 0}}},
+		{"policy", Json{
+			{"ttl_ms", ttl_ms},
+			{"max_messages", max_messages},
+			{"keep_alive", keep_alive}
+		}}
 	});
 }
 
+void Client::activate_session_locked(const std::string& session_id, const std::string& peer_temp_id,
+	const Json& peer_public_key, std::int64_t expires_at, int max_messages, bool keep_alive) {
+	ClientSession session;
+	session.id = session_id;
+	session.peer_temp_id = peer_temp_id;
+	session.aes_key = derive_aes_key(keypair_.private_key.get(), peer_public_key.at("key").get<std::string>());
+	session.expires_at = expires_at;
+	session.max_messages = max_messages;
+	session.keep_alive = keep_alive;
+	sessions_[session.id] = std::move(session);
+}
+
 Json Client::answer_session(const std::string& session_id, bool accept) {
+	Json offer;
 	if (accept) {
 		std::lock_guard<std::mutex> lock(mutex_);
-		if (!pending_offers_.count(session_id)) throw std::runtime_error("unknown_offer");
+		const auto it = pending_offers_.find(session_id);
+		if (it == pending_offers_.end()) throw std::runtime_error("unknown_offer");
+		offer = it->second;
 	}
 	const Json result = post_json("/session/accept", Json{
 		{"client_id", client_id_}, {"session_id", session_id}, {"accept", accept}
 	});
-	std::lock_guard<std::mutex> lock(mutex_);
-	pending_offers_.erase(session_id);
+	Json ready;
+	bool emit_ready = false;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		pending_offers_.erase(session_id);
+		// Activate immediately on accept so inbound messages are not dropped while waiting for poll.
+		if (accept && result.value("status", "") == "active") {
+			const Json peer_key = result.contains("public_key") ? result["public_key"] : offer.value("public_key", Json::object());
+			const std::string peer_temp = result.value("peer_temp_id", offer.value("from_temp_id", ""));
+			const bool keep_alive = result.value("keep_alive",
+				offer.value("policy", Json::object()).value("keep_alive", false));
+			activate_session_locked(
+				session_id,
+				peer_temp,
+				peer_key,
+				result.value("expires_at", 0LL),
+				result.value("max_messages", offer.value("policy", Json::object()).value("max_messages", 1)),
+				keep_alive);
+			ready = result;
+			ready["type"] = "session_ready";
+			ready["session_id"] = session_id;
+			ready["peer_temp_id"] = peer_temp;
+			ready["public_key"] = peer_key;
+			ready["keep_alive"] = keep_alive;
+			emit_ready = true;
+		}
+	}
+	if (emit_ready) emit_event(ready);
 	return result;
 }
 
-Json Client::send_message(const std::string& session_id, const std::string& text, bool burn_after_read) {
+Json Client::send_message(const std::string& session_id, const std::string& text,
+	bool burn_after_read, int burn_after_seconds) {
 	ClientSession session;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
@@ -233,23 +301,69 @@ Json Client::send_message(const std::string& session_id, const std::string& text
 		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
 		session = it->second;
 	}
+	if (burn_after_seconds < 0) burn_after_seconds = 0;
+	if (burn_after_seconds > 3600) burn_after_seconds = 3600;
+	const bool burn = burn_after_read || burn_after_seconds > 0;
 	const Json payload{
 		{"text", text},
-			{"burn_after_read", burn_after_read},
-			{"copy_disabled", burn_after_read},
-			{"created_at", systemtimems()}
+		{"burn_after_read", burn},
+		{"burn_after_seconds", burn_after_seconds},
+		{"copy_disabled", burn},
+		{"created_at", systemtimems()}
 	};
-	return post_json("/session/relay", Json{
+	Json result = post_json("/session/relay", Json{
 		{"client_id", client_id_},
-			{"session_id", session_id},
-			{"envelope", encrypt_json(session.aes_key, payload)}
+		{"session_id", session_id},
+		{"envelope", encrypt_json(session.aes_key, payload)}
 	});
+	// One-shot default: after the first successful send, tear down the session.
+	if (!session.keep_alive) {
+		try {
+			close_session(session_id, "one_shot_complete");
+		}
+		catch (...) {
+			clear_local_session(session_id);
+		}
+		result["session_closed"] = true;
+		result["close_reason"] = "one_shot_complete";
+		emit_event(Json{
+			{"type", "session_closed"},
+			{"session_id", session_id},
+			{"reason", "one_shot_complete"}
+		});
+	}
+	return result;
 }
 
 void Client::acknowledge_message(const std::string& session_id, const std::string& message_id) {
 	post_json("/message/read", Json{
 		{"client_id", client_id_}, {"session_id", session_id}, {"message_id", message_id}
 	});
+}
+
+Json Client::close_session(const std::string& session_id, const std::string& reason) {
+	Json result{{"session_id", session_id}, {"status", "closed"}};
+	try {
+		result = post_json("/session/close", Json{
+			{"client_id", client_id_}, {"session_id", session_id}, {"reason", reason}
+		});
+	}
+	catch (...) {
+		// Still clear local state if the server session is already gone.
+	}
+	clear_local_session(session_id);
+	return result;
+}
+
+void Client::clear_local_session(const std::string& session_id) {
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (session_id.empty()) {
+		pending_offers_.clear();
+		sessions_.clear();
+		return;
+	}
+	pending_offers_.erase(session_id);
+	sessions_.erase(session_id);
 }
 
 TotpBinding Client::totp_binding() const {
@@ -338,31 +452,45 @@ void Client::handle_event(Json event) {
 		pending_offers_[event["session_id"].get<std::string>()] = event;
 	}
 	else if (type == "session_accepted" || type == "session_ready") {
-		ClientSession session;
-		session.id = event["session_id"].get<std::string>();
-		session.peer_temp_id = event.value("peer_temp_id", "");
-		session.aes_key = derive_aes_key(keypair_.private_key.get(), event["public_key"]["key"]);
-		session.expires_at = event.value("expires_at", 0LL);
-		session.max_messages = event.value("max_messages", 0);
 		std::lock_guard<std::mutex> lock(mutex_);
-		sessions_[session.id] = std::move(session);
+		if (!sessions_.count(event["session_id"].get<std::string>())) {
+			const bool keep_alive = event.value("keep_alive",
+				event.value("policy", Json::object()).value("keep_alive", false));
+			activate_session_locked(
+				event["session_id"].get<std::string>(),
+				event.value("peer_temp_id", ""),
+				event.at("public_key"),
+				event.value("expires_at", 0LL),
+				event.value("max_messages", 1),
+				keep_alive);
+		}
 	}
 	else if (type == "message") {
 		ClientSession session;
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
 			const auto it = sessions_.find(event["session_id"].get<std::string>());
-			if (it == sessions_.end()) return;
+			if (it == sessions_.end()) {
+				emit_error("message_for_unknown_session:" + event.value("session_id", ""));
+				return;
+			}
 			session = it->second;
 		}
-		event["payload"] = decrypt_json(session.aes_key, event["envelope"]);
-		event.erase("envelope");
+		try {
+			event["payload"] = decrypt_json(session.aes_key, event["envelope"]);
+			event.erase("envelope");
+		}
+		catch (const std::exception& error) {
+			emit_error(std::string("message_decrypt_failed:") + error.what());
+			return;
+		}
 		emit_event(event);
 		return;
 	}
 	else if (type == "session_closed") {
 		std::lock_guard<std::mutex> lock(mutex_);
 		sessions_.erase(event.value("session_id", ""));
+		pending_offers_.erase(event.value("session_id", ""));
 	}
 	else if (type == "session_extended") {
 		std::lock_guard<std::mutex> lock(mutex_);

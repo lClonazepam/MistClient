@@ -63,6 +63,7 @@ struct Session {
 	std::size_t max_messages = 20;
 	std::size_t message_count = 0;
 	bool warned = false;
+	bool keep_alive = false;
 };
 
 struct ServerState {
@@ -235,11 +236,31 @@ Json redeem_key(const Json& body) {
 	return Json{{"identity", identity_public(require_identity_locked(client_id))}};
 }
 
-std::pair<std::chrono::milliseconds, std::size_t> session_policy(const Json& body) {
+struct SessionPolicy {
+	std::chrono::milliseconds ttl{600000};
+	std::size_t max_messages = 1;
+	bool keep_alive = false;
+};
+
+SessionPolicy session_policy(const Json& body) {
 	const Json policy = body.value("policy", Json::object());
-	const auto ttl_ms = std::clamp(policy.value("ttl_ms", static_cast<int>(config.default_session_ttl.count())), 60000, static_cast<int>(config.max_session_ttl.count()));
-	const auto max_messages = std::clamp(policy.value("max_messages", 20), 1, static_cast<int>(config.max_messages));
-	return {std::chrono::milliseconds(ttl_ms), static_cast<std::size_t>(max_messages)};
+	SessionPolicy result;
+	result.keep_alive = policy.value("keep_alive", false);
+	const int default_ttl = result.keep_alive
+		? static_cast<int>(config.default_session_ttl.count())
+		: 120000;
+	const int default_messages = result.keep_alive ? 20 : 1;
+	const auto ttl_ms = std::clamp(
+		policy.value("ttl_ms", default_ttl),
+		result.keep_alive ? 60000 : 10000,
+		static_cast<int>(config.max_session_ttl.count()));
+	const auto max_messages = std::clamp(
+		policy.value("max_messages", default_messages),
+		1,
+		static_cast<int>(config.max_messages));
+	result.ttl = std::chrono::milliseconds(ttl_ms);
+	result.max_messages = static_cast<std::size_t>(max_messages);
+	return result;
 }
 
 Json create_session(const Json& body) {
@@ -253,24 +274,29 @@ Json create_session(const Json& body) {
 	if (!target) throw std::runtime_error("target_offline");
 	if (target->client_id == initiator.client_id) throw std::runtime_error("target_self");
 
-	const auto [ttl, max_messages] = session_policy(body);
+	const auto policy = session_policy(body);
 	Session session;
 	session.id = makesessionid();
 	session.initiator_client_id = initiator.client_id;
 	session.target_client_id = target->client_id;
 	session.preview = body.value("preview", Json::object());
 	session.created_at = now();
-	session.expires_at = session.created_at + ttl;
-	session.max_messages = max_messages;
+	session.expires_at = session.created_at + policy.ttl;
+	session.max_messages = policy.max_messages;
+	session.keep_alive = policy.keep_alive;
 	state.sessions[session.id] = session;
 
 	push_event_locked(target->client_id, Json{
 		{"type", "session_offer"},
-			{"session_id", session.id},
-			{"from_temp_id", initiator.temp_id},
-			{"public_key", initiator.public_key},
-			{"preview", session.preview},
-			{"policy", Json{{"ttl_ms", ttl.count()}, {"max_messages", max_messages}}}
+		{"session_id", session.id},
+		{"from_temp_id", initiator.temp_id},
+		{"public_key", initiator.public_key},
+		{"preview", session.preview},
+		{"policy", Json{
+			{"ttl_ms", policy.ttl.count()},
+			{"max_messages", policy.max_messages},
+			{"keep_alive", policy.keep_alive}
+		}}
 	});
 
 	return Json{{"session_id", session.id}, {"status", "pending"}, {"target_public_key", target->public_key}};
@@ -299,21 +325,32 @@ Json accept_session(const Json& body) {
 	session.status = "active";
 	push_event_locked(initiator.client_id, Json{
 		{"type", "session_accepted"},
-			{"session_id", session.id},
-			{"peer_temp_id", target.temp_id},
-			{"public_key", target.public_key},
-			{"expires_at", unix_ms(session.expires_at)},
-			{"max_messages", session.max_messages}
+		{"session_id", session.id},
+		{"peer_temp_id", target.temp_id},
+		{"public_key", target.public_key},
+		{"expires_at", unix_ms(session.expires_at)},
+		{"max_messages", session.max_messages},
+		{"keep_alive", session.keep_alive}
 	});
 	push_event_locked(target.client_id, Json{
 		{"type", "session_ready"},
-			{"session_id", session.id},
-			{"peer_temp_id", initiator.temp_id},
-			{"public_key", initiator.public_key},
-			{"expires_at", unix_ms(session.expires_at)},
-			{"max_messages", session.max_messages}
+		{"session_id", session.id},
+		{"peer_temp_id", initiator.temp_id},
+		{"public_key", initiator.public_key},
+		{"expires_at", unix_ms(session.expires_at)},
+		{"max_messages", session.max_messages},
+		{"keep_alive", session.keep_alive}
 	});
-	return Json{{"session_id", session_id}, {"status", "active"}};
+	// Return peer material immediately so the acceptor can decrypt without waiting for poll.
+	return Json{
+		{"session_id", session_id},
+		{"status", "active"},
+		{"peer_temp_id", initiator.temp_id},
+		{"public_key", initiator.public_key},
+		{"expires_at", unix_ms(session.expires_at)},
+		{"max_messages", session.max_messages},
+		{"keep_alive", session.keep_alive}
+	};
 }
 
 Session& require_active_session_locked(const std::string& session_id) {
@@ -404,13 +441,14 @@ Json read_receipt(const Json& body) {
 Json extend_session(const Json& body) {
 	const std::string client_id = body.value("client_id", "");
 	const std::string session_id = body.value("session_id", "");
-	const auto [ttl, max_messages] = session_policy(body);
+	const auto policy = session_policy(body);
 	std::lock_guard<std::mutex> lock(state.mutex);
 	Session& session = require_active_session_locked(session_id);
 	peer_for_locked(session, client_id);
 	const auto hard_max = session.created_at + config.max_session_ttl;
-	session.expires_at = std::min(hard_max, now() + ttl);
-	session.max_messages = std::min(config.max_messages, std::max(session.max_messages, max_messages));
+	session.expires_at = std::min(hard_max, now() + policy.ttl);
+	session.max_messages = std::min(config.max_messages, std::max(session.max_messages, policy.max_messages));
+	session.keep_alive = session.keep_alive || policy.keep_alive;
 	session.warned = false;
 	for (const auto& participant : {session.initiator_client_id, session.target_client_id}) {
 		push_event_locked(participant, Json{

@@ -4,7 +4,7 @@ Mist is a short-lived identity and encrypted relay MVP.
 
 The server is a C++ process designed to run inside Docker. It keeps only in-memory TTL state: current temporary IDs, one-time keys, pending offers, active sessions, and short inbox queues.
 
-The client has a shared C++ protocol core, a cross-platform CLI, and a native Win32 MVP interface with runtime English/Chinese switching. It creates an ephemeral X25519 key pair for each run, derives session keys locally, encrypts messages with AES-256-GCM, and sends only ciphertext envelopes through the server.
+The client has a shared C++ protocol core, a cross-platform CLI, a native Win32 GUI, and a Linux GTK GUI. It creates an ephemeral X25519 key pair for each run, derives session keys locally, encrypts messages with AES-256-GCM, and sends only ciphertext envelopes through the server.
 
 ## Authenticator binding
 
@@ -20,30 +20,34 @@ The TOTP secret stays on the client. Windows protects it with DPAPI; Linux store
 
 ## Build
 
+Windows:
+
 ```powershell
 cmake -S . -B out/windows -DCMAKE_TOOLCHAIN_FILE=D:/vcpkg/scripts/buildsystems/vcpkg.cmake
 cmake --build out/windows --config Release
 ```
 
-The Windows build produces `mist_client_gui.exe` and `mist_client.exe`. OpenSSL can be installed with `vcpkg install openssl:x64-windows`.
+The Windows build produces `mist_client_gui.exe` and `mist_client.exe`.
 
-On Linux:
+Linux:
 
 ```bash
+sudo apt install build-essential cmake libssl-dev libgtk-3-dev pkg-config git
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-OpenSSL development headers are required for local builds.
+This produces `mist_client`, `mist_client_gui` (GTK3), and `mist_server`.
 
 ## Run
 
 ```bash
 ./mist_server --host 0.0.0.0 --port 18080
 ./mist_client --server http://127.0.0.1:18080
+./mist_client_gui
 ```
 
-The Win32 client defaults to `http://93.127.141.226:10054`. Set `MIST_SERVER_URL` to override it.
+GUI defaults to `http://93.127.141.226:10054`. Set `MIST_SERVER_URL` to override it.
 
 Useful client commands:
 
@@ -58,7 +62,27 @@ Useful client commands:
 - `accept <session-id>`
 - `decline <session-id>`
 - `send <session-id> <text>`
-- `burn <session-id> <text>`
+- `burn <session-id> [seconds] <text>`
+- `close [session-id]`
+- `clear [session-id]`
 - `sessions`
 - `stop`
 - `quit`
+
+## GUI notes
+
+- Live ID auto-syncs every second while online
+- Burn send supports an optional timer in seconds
+- Clear/Close ends the current session so the next request can be accepted
+- Incoming messages are shown in the log; burn messages also pop a dialog
+
+## Ubuntu release package
+
+Prebuilt Linux binaries can be placed in `~/mist_release`:
+
+```bash
+~/mist_release/mist_client_gui
+~/mist_release/mist_client --server http://93.127.141.226:10054
+```
+
+Requires system packages such as `libgtk-3-0` and OpenSSL 3.
