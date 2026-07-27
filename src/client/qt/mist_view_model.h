@@ -5,6 +5,7 @@
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QFutureSynchronizer>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -23,7 +24,8 @@ public:
 		BurnRole,
 		BurnSecondsRole,
 		ReadRole,
-		TimeRole
+		TimeRole,
+		RevealedRole
 	};
 
 	explicit MessageListModel(QObject* parent = nullptr);
@@ -31,10 +33,17 @@ public:
 	QVariant data(const QModelIndex& index, int role) const override;
 	QHash<int, QByteArray> roleNames() const override;
 
-	void append(QString text, bool outgoing, bool burn, int burn_seconds);
+	void append(QString text, bool outgoing, bool burn, int burn_seconds,
+		QString session_id = {}, QString message_id = {});
 	void markLastOutgoingRead();
 	Q_INVOKABLE void expire(int row);
+	Q_INVOKABLE void reveal(int row);
 	Q_INVOKABLE void clear();
+	bool hasProtectedContent() const;
+
+signals:
+	void burnRevealed(QString sessionId, QString messageId);
+	void protectedContentChanged();
 
 private:
 	struct Item {
@@ -44,6 +53,9 @@ private:
 		bool burn = false;
 		int burn_seconds = 0;
 		bool read = false;
+		bool revealed = false;
+		QString session_id;
+		QString message_id;
 	};
 	std::vector<Item> items_;
 };
@@ -61,6 +73,7 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(bool incomingVisible READ incomingVisible NOTIFY incomingChanged)
 	Q_PROPERTY(QString liveId READ liveId NOTIFY identityChanged)
 	Q_PROPERTY(int identitySeconds READ identitySeconds NOTIFY identityChanged)
+	Q_PROPERTY(double identityProgress READ identityProgress NOTIFY identityChanged)
 	Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
 	Q_PROPERTY(QString sessionId READ sessionId NOTIFY connectedChanged)
 	Q_PROPERTY(QString peerId READ peerId NOTIFY connectedChanged)
@@ -75,6 +88,11 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(QString fileSizeText READ fileSizeText NOTIFY fileOfferChanged)
 	Q_PROPERTY(QString fileTransferStatus READ fileTransferStatus NOTIFY fileTransferChanged)
 	Q_PROPERTY(double fileTransferProgress READ fileTransferProgress NOTIFY fileTransferChanged)
+	Q_PROPERTY(bool captureProtected READ captureProtected NOTIFY captureProtectedChanged)
+	Q_PROPERTY(bool updateRequired READ updateRequired NOTIFY updateChanged)
+	Q_PROPERTY(double updateProgress READ updateProgress NOTIFY updateChanged)
+	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
+	Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
 	Q_PROPERTY(QAbstractItemModel* messages READ messages CONSTANT)
 
 public:
@@ -92,6 +110,7 @@ public:
 	bool incomingVisible() const { return !incoming_session_.isEmpty(); }
 	QString liveId() const { return live_id_; }
 	int identitySeconds() const { return identity_seconds_; }
+	double identityProgress() const { return identity_progress_; }
 	QString statusText() const { return status_text_; }
 	QString sessionId() const { return session_id_; }
 	QString peerId() const { return peer_id_; }
@@ -106,6 +125,11 @@ public:
 	QString fileSizeText() const { return file_size_text_; }
 	QString fileTransferStatus() const { return file_transfer_status_; }
 	double fileTransferProgress() const { return file_transfer_progress_; }
+	bool captureProtected() const { return capture_protected_; }
+	bool updateRequired() const { return update_required_; }
+	double updateProgress() const { return update_progress_; }
+	QString latestVersion() const { return latest_version_; }
+	QString updateStatus() const { return update_status_; }
 	QAbstractItemModel* messages() { return &messages_; }
 
 	void setDarkMode(bool value);
@@ -115,8 +139,10 @@ public:
 	Q_INVOKABLE void copyText(const QString& value);
 	Q_INVOKABLE void rotateIdentity();
 	Q_INVOKABLE void generateKey();
-	Q_INVOKABLE void connectTarget(const QString& target, bool keep);
-	Q_INVOKABLE void redeemKey(const QString& key, bool keep);
+	Q_INVOKABLE void connectTarget(const QString& target, bool keep, int ttlMs, int maxMessages);
+	Q_INVOKABLE void redeemKey(const QString& key, bool keep, int ttlMs, int maxMessages);
+	Q_INVOKABLE void setComposeBurn(bool enabled);
+	Q_INVOKABLE void installUpdate();
 	Q_INVOKABLE void acceptIncoming();
 	Q_INVOKABLE void declineIncoming();
 	Q_INVOKABLE void sendMessage(const QString& text, bool burn, int burnSeconds);
@@ -146,6 +172,8 @@ signals:
 	void fileOfferChanged();
 	void fileTransferChanged();
 	void fileTransferPulse();
+	void captureProtectedChanged();
+	void updateChanged();
 
 private:
 	void handleEvent(const mist::Json& event);
@@ -155,6 +183,8 @@ private:
 	void setStatus(QString value);
 	void showToast(QString value);
 	void runClient(std::function<void(mist::Client&)> task);
+	void updateCaptureProtection();
+	void applyCaptureProtection();
 
 	std::shared_ptr<mist::Client> client_;
 	QFutureSynchronizer<void> futures_;
@@ -184,4 +214,14 @@ private:
 	bool file_transferring_ = false;
 	qint64 identity_expires_at_ = 0;
 	int identity_seconds_ = 0;
+	double identity_progress_ = 0.0;
+	bool compose_burn_ = false;
+	bool capture_protected_ = false;
+	bool update_required_ = false;
+	double update_progress_ = 0.0;
+	QString latest_version_;
+	QString update_url_;
+	QString update_sha256_;
+	QString update_status_;
+	QNetworkAccessManager network_;
 };

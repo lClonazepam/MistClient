@@ -76,6 +76,7 @@ private:
 		const Json& peer_public_key, std::int64_t expires_at, int max_messages, bool keep_alive);
 	void emit_event(const Json& event) const;
 	void emit_error(const std::string& error) const;
+	void emit_update_required();
 
 	mutable std::mutex mutex_;
 	std::string server_;
@@ -84,6 +85,8 @@ private:
 	TotpBinding totp_binding_;
 	std::string temp_id_;
 	std::int64_t temp_expires_at_ = 0;
+	std::int64_t identity_step_ = -1;
+	char identity_suffix_ = 0;
 	std::map<std::string, Json> pending_offers_;
 	std::map<std::string, ClientSession> sessions_;
 	std::map<std::string, std::vector<std::string>> session_transfers_;
@@ -92,6 +95,7 @@ private:
 	ErrorHandler on_error_;
 	std::atomic<bool> running_{false};
 	std::atomic<bool> stopped_{false};
+	std::atomic<bool> update_notified_{false};
 	std::thread poller_;
 };
 

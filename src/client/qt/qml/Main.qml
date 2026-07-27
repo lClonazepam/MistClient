@@ -9,15 +9,15 @@ import "components"
 ApplicationWindow {
     id: app
 
-    width: 1440
-    height: 900
-    minimumWidth: 1024
-    minimumHeight: 720
+    width: mistMobile ? 420 : 1440
+    height: mistMobile ? 820 : 900
+    minimumWidth: mistMobile ? 360 : 1024
+    minimumHeight: mistMobile ? 480 : 720
     visible: true
-    title: "MIST"
+    title: mistLite ? "MIST Lite" : "MIST"
     color: appBg
 
-    property int section: mist.connected ? 1 : 0
+    property int section: 0
     property bool compact: width < 1180
     property bool burnMode: false
     property color appBg: mist.darkMode ? "#101417" : "#f7f9fa"
@@ -33,6 +33,8 @@ ApplicationWindow {
     property color success: "#35c58a"
     property color danger: "#f0645a"
     property color warning: "#e9a23b"
+
+    onBurnModeChanged: mist.setComposeBurn(burnMode)
 
     Behavior on appBg {
         enabled: !mist.reducedMotion
@@ -89,6 +91,7 @@ ApplicationWindow {
         id: iconControl
         property url source
         property string tip
+        property bool selected: false
         implicitWidth: 38
         implicitHeight: 38
         hoverEnabled: true
@@ -101,7 +104,7 @@ ApplicationWindow {
         ToolTip.text: tip
         background: Rectangle {
             radius: 6
-            color: iconControl.hovered ? app.hoverBg : "transparent"
+            color: iconControl.selected ? app.subtleBg : (iconControl.hovered ? app.hoverBg : "transparent")
             Behavior on color {
                 enabled: !mist.reducedMotion
                 ColorAnimation { duration: 140 }
@@ -152,6 +155,7 @@ ApplicationWindow {
             workspaceParticles.burst()
         }
         function onMessagePulse(outgoing) {
+			app.section = 1
             if (!outgoing) {
                 particles.burst()
                 workspaceParticles.burst()
@@ -173,8 +177,9 @@ ApplicationWindow {
         z: 1
 
         Rectangle {
-            Layout.preferredWidth: 276
+            Layout.preferredWidth: mistMobile ? 0 : 276
             Layout.fillHeight: true
+            visible: !mistMobile
             color: app.sidebarBg
             border.width: 0
 
@@ -449,7 +454,7 @@ ApplicationWindow {
                                         Rectangle {
                                             height: parent.height
                                             radius: 2
-                                            width: parent.width * Math.max(0, Math.min(1, mist.identitySeconds / 30))
+                                            width: parent.width * Math.max(0, Math.min(1, mist.identityProgress))
                                             color: app.accent
                                             Behavior on width {
                                                 enabled: !mist.reducedMotion
@@ -473,12 +478,14 @@ ApplicationWindow {
                                 Item { width: 1; height: 32 }
 
                                 Text {
+									visible: !mistLite
                                     text: mist.chinese ? "连接到另一台设备" : "Connect to another device"
                                     color: app.textPrimary
                                     font.pixelSize: 20
                                     font.weight: Font.DemiBold
                                 }
                                 Text {
+									visible: !mistLite
                                     width: parent.width
                                     topPadding: 8
                                     text: mist.chinese
@@ -488,9 +495,10 @@ ApplicationWindow {
                                     font.pixelSize: 13
                                     wrapMode: Text.WordWrap
                                 }
-                                Item { width: 1; height: 22 }
+                                Item { visible: !mistLite; width: 1; height: 22 }
 
                                 Row {
+									visible: !mistLite
                                     spacing: 8
                                     Rectangle {
                                         width: 126
@@ -521,8 +529,9 @@ ApplicationWindow {
                                         MouseArea { id: keyMode; anchors.fill: parent; property bool checked: false; onClicked: checked = true }
                                     }
                                 }
-                                Item { width: 1; height: 12 }
+                                Item { visible: !mistLite; width: 1; height: 12 }
                                 RowLayout {
+									visible: !mistLite
                                     width: parent.width
                                     spacing: 10
                                     MistField {
@@ -540,15 +549,20 @@ ApplicationWindow {
                                         enabled: targetField.text.trim().length > 0 && !mist.busy
                                         onClicked: {
                                             if (keyMode.checked)
-                                                mist.redeemKey(targetField.text, keepSwitch.checked)
+												mist.redeemKey(targetField.text, keepSwitch.checked,
+													keepSwitch.checked ? sessionMinutes.value * 60000 : 120000,
+													keepSwitch.checked ? sessionMessages.value : 1)
                                             else
-                                                mist.connectTarget(targetField.text, keepSwitch.checked)
+												mist.connectTarget(targetField.text, keepSwitch.checked,
+													keepSwitch.checked ? sessionMinutes.value * 60000 : 120000,
+													keepSwitch.checked ? sessionMessages.value : 1)
                                         }
                                     }
                                 }
-                                Item { width: 1; height: 12 }
+                                Item { visible: !mistLite; width: 1; height: 12 }
                                 ToggleRow {
                                     id: keepSwitch
+									visible: !mistLite
                                     width: parent.width
                                     title: mist.chinese ? "保持会话" : "Keep chat"
                                     description: mist.chinese
@@ -558,6 +572,18 @@ ApplicationWindow {
                                     reducedMotion: mist.reducedMotion
                                     onToggled: function(value) { checked = value }
                                 }
+								RowLayout {
+									visible: !mistLite && keepSwitch.checked
+									width: parent.width
+									spacing: 10
+									Text { text: mist.chinese ? "持续时长" : "Duration"; color: app.textSecondary; font.pixelSize: 12 }
+									SpinBox { id: sessionMinutes; from: 1; to: 60; value: 10; editable: true }
+									Text { text: mist.chinese ? "分钟" : "min"; color: app.textSecondary; font.pixelSize: 12 }
+									Item { Layout.preferredWidth: 12 }
+									Text { text: mist.chinese ? "消息次数" : "Messages"; color: app.textSecondary; font.pixelSize: 12 }
+									SpinBox { id: sessionMessages; from: 1; to: 200; value: 20; editable: true }
+									Item { Layout.fillWidth: true }
+								}
 
                                 Item { width: 1; height: 22 }
                                 Rectangle { width: parent.width; height: 1; color: app.borderColor }
@@ -761,10 +787,12 @@ ApplicationWindow {
                                     burn: model.burn
                                     burnSeconds: model.burnSeconds
                                     read: model.read
+								revealed: model.revealed
                                     dark: mist.darkMode
                                     reducedMotion: mist.reducedMotion
                                     modelRow: index
                                     onExpired: function(row) { mist.messages.expire(row) }
+								onRevealRequested: function(row) { mist.messages.reveal(row) }
                                 }
                                 Text {
                                     anchors.centerIn: parent
@@ -780,7 +808,9 @@ ApplicationWindow {
 
                             Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: app.burnMode ? 94 : 70
+								id: composer
+								visible: !mistLite
+								Layout.preferredHeight: mistLite ? 0 : 70
                                 color: app.panelBg
                                 border.width: 0
                                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: app.borderColor }
@@ -801,7 +831,12 @@ ApplicationWindow {
                                     IconButton {
                                         source: Qt.resolvedUrl("../icons/zap.svg")
                                         tip: mist.chinese ? "阅后焚毁" : "Burn after read"
-                                        onClicked: app.burnMode = !app.burnMode
+										selected: app.burnMode
+										onClicked: {
+											app.burnMode = !app.burnMode
+											if (app.burnMode) burnPopup.open()
+											else burnPopup.close()
+										}
                                     }
                                     MistField {
                                         id: messageField
@@ -827,33 +862,28 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                RowLayout {
-                                    visible: app.burnMode
-                                    anchors.left: parent.left
-                                    anchors.bottom: parent.bottom
-                                    anchors.leftMargin: 70
-                                    anchors.bottomMargin: 7
-                                    spacing: 8
-                                    Text {
-                                        text: mist.chinese ? "阅读后" : "After read"
-                                        color: app.danger
-                                        font.pixelSize: 11
-                                    }
-                                    SpinBox {
-                                        id: burnSeconds
-                                        from: 5
-                                        to: 300
-                                        value: 30
-                                        editable: true
-                                        implicitWidth: 82
-                                        implicitHeight: 28
-                                    }
-                                    Text {
-                                        text: mist.chinese ? "秒解体" : "seconds"
-                                        color: app.textSecondary
-                                        font.pixelSize: 11
-                                    }
-                                }
+								Popup {
+									id: burnPopup
+									parent: composer
+									x: 58
+									y: -68
+									width: 250
+									height: 58
+									padding: 10
+									closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+									background: Rectangle {
+										radius: 7
+										color: app.panelBg
+										border.width: 1
+										border.color: app.danger
+									}
+									contentItem: RowLayout {
+										spacing: 8
+										Text { text: mist.chinese ? "阅读后" : "After read"; color: app.danger; font.pixelSize: 12 }
+										SpinBox { id: burnSeconds; from: 5; to: 300; value: 30; editable: true; Layout.preferredWidth: 86 }
+										Text { text: mist.chinese ? "秒" : "sec"; color: app.textSecondary; font.pixelSize: 12 }
+									}
+								}
                             }
                         }
                     }
@@ -881,8 +911,8 @@ ApplicationWindow {
                                     topPadding: 8
                                     bottomPadding: 28
                                     text: mist.chinese
-                                        ? "这里只显示当前运行状态，不构成永久历史。"
-                                        : "This view reflects current runtime state and is not permanent history."
+										? "这里显示当前连接、身份与传输状态。"
+										: "Current connection, identity, and transfer status."
                                     color: app.textSecondary
                                     font.pixelSize: 13
                                     wrapMode: Text.WordWrap
@@ -1078,8 +1108,8 @@ ApplicationWindow {
                 Text {
                     width: parent.width
                     text: mist.chinese
-                        ? "服务端仅中继密文信封。默认一次性会话不会形成聊天历史。"
-                        : "The relay only handles ciphertext envelopes. One-shot sessions do not become chat history."
+						? "服务端仅中继密文信封；未设置阅后即焚的消息会保留到你主动清空。"
+						: "The relay only handles ciphertext envelopes. Messages without burn-after-read remain until you clear them."
                     color: app.textSecondary
                     font.pixelSize: 12
                     lineHeight: 1.35
@@ -1262,6 +1292,75 @@ ApplicationWindow {
             }
         }
     }
+
+    Rectangle {
+		anchors.fill: parent
+		z: 90
+		visible: mist.captureProtected && !app.active
+		color: mist.darkMode ? "#101417" : "#f7f9fa"
+		Canvas {
+			anchors.fill: parent
+			onPaint: {
+				var ctx = getContext("2d")
+				for (var y = 0; y < height; y += 10) {
+					for (var x = 0; x < width; x += 10) {
+						ctx.globalAlpha = 0.08 + ((x * 7 + y * 11) % 9) * 0.012
+						ctx.fillStyle = (x + y) % 30 === 0 ? app.accent : app.textSecondary
+						ctx.fillRect(x, y, 2, 2)
+					}
+				}
+				ctx.globalAlpha = 1
+			}
+			Component.onCompleted: requestPaint()
+		}
+		Text {
+			anchors.centerIn: parent
+			text: mist.chinese ? "受保护内容" : "Protected content"
+			color: app.textSecondary
+			font.pixelSize: 15
+			font.weight: Font.Medium
+		}
+	}
+
+	Rectangle {
+		anchors.fill: parent
+		z: 100
+		visible: mist.updateRequired
+		color: app.appBg
+		Column {
+			anchors.centerIn: parent
+			width: Math.min(420, app.width - 56)
+			spacing: 16
+			Text {
+				width: parent.width
+				text: mist.chinese ? "需要更新 MIST" : "MIST update required"
+				color: app.textPrimary
+				font.pixelSize: 24
+				font.weight: Font.DemiBold
+				horizontalAlignment: Text.AlignHCenter
+			}
+			Text {
+				width: parent.width
+				text: mist.updateStatus
+				color: app.textSecondary
+				font.pixelSize: 13
+				wrapMode: Text.WordWrap
+				horizontalAlignment: Text.AlignHCenter
+			}
+			ProgressBar {
+				width: parent.width
+				from: 0
+				to: 1
+				value: mist.updateProgress
+			}
+			MistButton {
+				anchors.horizontalCenter: parent.horizontalCenter
+				primary: true
+				text: mist.chinese ? "下载并安装 " + mist.latestVersion : "Download and install " + mist.latestVersion
+				onClicked: mist.installUpdate()
+			}
+		}
+	}
 
     Popup {
         id: incomingDialog

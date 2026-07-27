@@ -24,6 +24,11 @@ int main() {
 		require(code.size() == 6, "six_digit_code_required");
 		require(mist::verify_totp_code(secret, code, 1234567890), "totp_verify_failed");
 		require(mist::validtotpidentity(mist::totp_identity(binding, 1234567890)), "identity_format_failed");
+		require(mist::totp_identity(binding, 1234567890, 'g') == "MIST-AB7K-005924-G",
+			"rotating_identity_format_failed");
+		require(mist::validtotpidentity(mist::totp_identity(binding, 1234567890, 'G')),
+			"rotating_identity_validation_failed");
+		require(!mist::validtotpidentity("MIST-AB7K-005924-!"), "invalid_suffix_accepted");
 
 		const std::string uri = mist::totp_uri(binding);
 		require(uri.find("otpauth://totp/MIST%3AMIST-AB7K") == 0, "otpauth_label_failed");

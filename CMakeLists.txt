@@ -2,9 +2,12 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Mist LANGUAGES CXX)
 
+set(MIST_VERSION "0.5.0" CACHE STRING "MIST client and server version")
+
 include(CTest)
 
 option(MIST_BUILD_QT_UI "Build the cross-platform Qt Quick desktop client when Qt 6 is available" ON)
+option(MIST_LITE_DEFAULT "Start the Qt client in receive-only Lite mode" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +45,7 @@ add_executable(mist_server
 )
 
 target_link_libraries(mist_server PRIVATE mist_common httplib::httplib)
+target_compile_definitions(mist_server PRIVATE MIST_SERVER_VERSION="${MIST_VERSION}")
 
 add_library(mist_client_core
   src/client/client.cpp
@@ -49,6 +53,7 @@ add_library(mist_client_core
 )
 
 target_link_libraries(mist_client_core PUBLIC mist_common httplib::httplib)
+target_compile_definitions(mist_client_core PUBLIC MIST_CLIENT_VERSION="${MIST_VERSION}")
 
 if(WIN32)
   target_link_libraries(mist_client_core PUBLIC crypt32 iphlpapi ws2_32)
@@ -112,7 +117,7 @@ else()
 endif()
 
 if(MIST_BUILD_QT_UI)
-  find_package(Qt6 6.5 QUIET COMPONENTS Quick QuickControls2 QuickDialogs2 Concurrent)
+  find_package(Qt6 6.5 QUIET COMPONENTS Quick QuickControls2 QuickDialogs2 Concurrent Network)
   if(Qt6_FOUND)
     qt_standard_project_setup(REQUIRES 6.5)
     qt_policy(SET QTP0004 NEW)
@@ -158,9 +163,14 @@ if(MIST_BUILD_QT_UI)
       Qt6::QuickControls2
       Qt6::QuickDialogs2
       Qt6::Concurrent
+      Qt6::Network
     )
     target_compile_definitions(mist_client_qt PRIVATE MIST_QT_UI=1)
+	if(MIST_LITE_DEFAULT)
+	  target_compile_definitions(mist_client_qt PRIVATE MIST_LITE_DEFAULT_BUILD=1)
+	endif()
     if(WIN32)
+      set_target_properties(mist_client_qt PROPERTIES WIN32_EXECUTABLE TRUE)
       target_compile_definitions(mist_client_qt PRIVATE UNICODE _UNICODE)
       target_compile_options(mist_client_qt PRIVATE /utf-8)
     endif()

@@ -2,6 +2,7 @@
 
 #include <QGuiApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QMutex>
@@ -9,6 +10,7 @@
 #include <QQuickImageProvider>
 #include <QQuickStyle>
 #include <QTextStream>
+#include <QTimer>
 
 #include <qrcodegen.hpp>
 
@@ -74,13 +76,19 @@ int main(int argc, char* argv[]) {
 	QQuickStyle::setStyle("Basic");
 
 	QString server = QStringLiteral("http://93.127.141.226:10054");
+	bool lite = QFileInfo(QCoreApplication::applicationFilePath()).baseName().contains(
+		QStringLiteral("lite"), Qt::CaseInsensitive);
+#ifdef MIST_LITE_DEFAULT_BUILD
+	lite = true;
+#endif
 	if (const char* configured = std::getenv("MIST_SERVER_URL")) {
 		server = QString::fromUtf8(configured);
 	}
-	for (int i = 1; i + 1 < argc; ++i) {
-		if (QString::fromUtf8(argv[i]) == QStringLiteral("--server")) {
+	for (int i = 1; i < argc; ++i) {
+		if (QString::fromUtf8(argv[i]) == QStringLiteral("--server") && i + 1 < argc) {
 			server = QString::fromUtf8(argv[++i]);
 		}
+		else if (QString::fromUtf8(argv[i]) == QStringLiteral("--lite")) lite = true;
 	}
 
 	QFile diagnostic_file;
@@ -96,11 +104,20 @@ int main(int argc, char* argv[]) {
 	MistViewModel view_model(server);
 	QQmlApplicationEngine engine;
 	engine.rootContext()->setContextProperty(QStringLiteral("mist"), &view_model);
+	engine.rootContext()->setContextProperty(QStringLiteral("mistLite"), lite);
+#ifdef Q_OS_ANDROID
+	engine.rootContext()->setContextProperty(QStringLiteral("mistMobile"), true);
+#else
+	engine.rootContext()->setContextProperty(QStringLiteral("mistMobile"), false);
+#endif
 	engine.addImageProvider(QStringLiteral("qr"),
 		new QrImageProvider([&view_model] { return view_model.totpUri(); }));
 	QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
 		&app, [] { QCoreApplication::exit(EXIT_FAILURE); }, Qt::QueuedConnection);
 	engine.loadFromModule("Mist.Desktop", "Main");
+	if (const char* exit_ms = std::getenv("MIST_TEST_EXIT_MS")) {
+		QTimer::singleShot(std::max(1, std::atoi(exit_ms)), &app, &QCoreApplication::quit);
+	}
 	const int result = app.exec();
 	qInstallMessageHandler(nullptr);
 	diagnostic_output = nullptr;

@@ -21,6 +21,10 @@
 namespace mist {
 namespace {
 
+#ifndef MIST_CLIENT_VERSION
+#define MIST_CLIENT_VERSION "0.5.0"
+#endif
+
 std::filesystem::path client_id_path() {
 	const char* home = std::getenv("USERPROFILE");
 	if (!home) home = std::getenv("HOME");
@@ -191,9 +195,22 @@ void Client::refresh_identity(bool rotate) {
 		binding = totp_binding_;
 		previous_temp_id = temp_id_;
 	}
-	const std::string proposed_temp_id = totp_identity(binding, systemtimeseconds());
+	const auto seconds = systemtimeseconds();
+	char suffix = 0;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto step = seconds / 30;
+		if (rotate || identity_suffix_ == 0 || identity_step_ != step) {
+			static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+			identity_suffix_ = alphabet[randombytes(1).front() % (sizeof(alphabet) - 1)];
+			identity_step_ = step;
+		}
+		suffix = identity_suffix_;
+	}
+	const std::string proposed_temp_id = totp_identity(binding, seconds, suffix);
 	const Json result = post_json("/identity/refresh", Json{
 		{"client_id", client_id_},
+			{"client_version", MIST_CLIENT_VERSION},
 			{"public_key", Json{{"alg", "X25519-A256GCM"}, {"key", keypair_.public_key_base64}}},
 			{"temp_id", proposed_temp_id},
 			{"rotate", rotate || proposed_temp_id != previous_temp_id}
@@ -210,10 +227,22 @@ void Client::refresh_identity(bool rotate) {
 		{"type", "identity_updated"}, {"temp_id", proposed_temp_id},
 			{"expires_at", result["identity"]["expires_at"]}
 	});
+	update_notified_ = false;
 }
 
 void Client::rotate_identity() {
 	refresh_identity(true);
+}
+
+void Client::emit_update_required() {
+	try {
+		auto policy = post_json("/version/check", Json{{"client_version", MIST_CLIENT_VERSION}});
+		policy["type"] = "update_required";
+		emit_event(policy);
+	}
+	catch (const std::exception& error) {
+		emit_error(error.what());
+	}
 }
 
 Json Client::generate_key() {
@@ -565,7 +594,10 @@ void Client::poll_loop() {
 			}
 		}
 		catch (const std::exception& error) {
-			if (running_) emit_error(error.what());
+			if (running_ && std::string(error.what()) == "client_update_required") {
+				if (!update_notified_.exchange(true)) emit_update_required();
+			}
+			else if (running_) emit_error(error.what());
 		}
 		for (int i = 0; i < 10 && running_; ++i) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));

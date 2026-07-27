@@ -3,7 +3,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/server/Dockerfile
-    image: mist-mvp-server-cpp:0.1.0
+    image: mist-mvp-server-cpp:0.5.0
     container_name: mist-mvp-server
     restart: unless-stopped
     init: true
@@ -18,6 +18,10 @@ services:
     environment:
       PORT: "18080"
       HOST: "0.0.0.0"
+      MIST_MIN_CLIENT_VERSION: "0.5.0"
+      MIST_LATEST_CLIENT_VERSION: "0.5.0"
+      MIST_UPDATE_URL: "${MIST_UPDATE_URL:-}"
+      MIST_UPDATE_SHA256: "${MIST_UPDATE_SHA256:-}"
     ports:
       - "18080:18080/tcp"
     tmpfs:
