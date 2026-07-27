@@ -25,6 +25,24 @@ namespace {
 #define MIST_CLIENT_VERSION "0.5.0"
 #endif
 
+const char* client_platform() {
+#if defined(_WIN32)
+	return "windows";
+#elif defined(__ANDROID__)
+	return "android";
+#else
+	return "linux";
+#endif
+}
+
+const char* client_flavor() {
+#ifdef MIST_LITE_DEFAULT_BUILD
+	return "lite";
+#else
+	return "full";
+#endif
+}
+
 std::filesystem::path client_id_path() {
 	const char* home = std::getenv("USERPROFILE");
 	if (!home) home = std::getenv("HOME");
@@ -211,6 +229,8 @@ void Client::refresh_identity(bool rotate) {
 	const Json result = post_json("/identity/refresh", Json{
 		{"client_id", client_id_},
 			{"client_version", MIST_CLIENT_VERSION},
+			{"client_platform", client_platform()},
+			{"client_flavor", client_flavor()},
 			{"public_key", Json{{"alg", "X25519-A256GCM"}, {"key", keypair_.public_key_base64}}},
 			{"temp_id", proposed_temp_id},
 			{"rotate", rotate || proposed_temp_id != previous_temp_id}
@@ -236,7 +256,11 @@ void Client::rotate_identity() {
 
 void Client::emit_update_required() {
 	try {
-		auto policy = post_json("/version/check", Json{{"client_version", MIST_CLIENT_VERSION}});
+		auto policy = post_json("/version/check", Json{
+			{"client_version", MIST_CLIENT_VERSION},
+			{"client_platform", client_platform()},
+			{"client_flavor", client_flavor()}
+		});
 		policy["type"] = "update_required";
 		emit_event(policy);
 	}
