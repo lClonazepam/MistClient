@@ -34,5 +34,9 @@ std::vector<std::uint8_t> derive_aes_key(EVP_PKEY* private_key, const std::strin
 
 Json encrypt_json(const std::vector<std::uint8_t>& key, const Json& payload);
 Json decrypt_json(const std::vector<std::uint8_t>& key, const Json& envelope);
+Json encrypt_bytes(const std::vector<std::uint8_t>& key,
+	const std::vector<std::uint8_t>& plaintext, const std::string& aad = {});
+std::vector<std::uint8_t> decrypt_bytes(const std::vector<std::uint8_t>& key,
+	const Json& envelope, const std::string& aad = {});
 
 }
