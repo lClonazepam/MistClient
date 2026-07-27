@@ -1,0 +1,161 @@
+#pragma once
+
+#include "mist/client.h"
+
+#include <QAbstractListModel>
+#include <QDateTime>
+#include <QFutureSynchronizer>
+#include <QObject>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+class MessageListModel final : public QAbstractListModel {
+	Q_OBJECT
+
+public:
+	enum Role {
+		TextRole = Qt::UserRole + 1,
+		OutgoingRole,
+		BurnRole,
+		BurnSecondsRole,
+		ReadRole,
+		TimeRole
+	};
+
+	explicit MessageListModel(QObject* parent = nullptr);
+	int rowCount(const QModelIndex& parent = {}) const override;
+	QVariant data(const QModelIndex& index, int role) const override;
+	QHash<int, QByteArray> roleNames() const override;
+
+	void append(QString text, bool outgoing, bool burn, int burn_seconds);
+	void markLastOutgoingRead();
+	Q_INVOKABLE void expire(int row);
+	Q_INVOKABLE void clear();
+
+private:
+	struct Item {
+		QString text;
+		QString time;
+		bool outgoing = false;
+		bool burn = false;
+		int burn_seconds = 0;
+		bool read = false;
+	};
+	std::vector<Item> items_;
+};
+
+class MistViewModel final : public QObject {
+	Q_OBJECT
+	Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY darkModeChanged)
+	Q_PROPERTY(bool chinese READ chinese WRITE setChinese NOTIFY chineseChanged)
+	Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY reducedMotionChanged)
+	Q_PROPERTY(bool bound READ bound NOTIFY boundChanged)
+	Q_PROPERTY(bool online READ online NOTIFY onlineChanged)
+	Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
+	Q_PROPERTY(bool keepChat READ keepChat NOTIFY connectedChanged)
+	Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+	Q_PROPERTY(bool incomingVisible READ incomingVisible NOTIFY incomingChanged)
+	Q_PROPERTY(QString liveId READ liveId NOTIFY identityChanged)
+	Q_PROPERTY(int identitySeconds READ identitySeconds NOTIFY identityChanged)
+	Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+	Q_PROPERTY(QString sessionId READ sessionId NOTIFY connectedChanged)
+	Q_PROPERTY(QString peerId READ peerId NOTIFY connectedChanged)
+	Q_PROPERTY(QString incomingPeer READ incomingPeer NOTIFY incomingChanged)
+	Q_PROPERTY(QString oneTimeKey READ oneTimeKey NOTIFY oneTimeKeyChanged)
+	Q_PROPERTY(QString totpSecret READ totpSecret NOTIFY boundChanged)
+	Q_PROPERTY(QString totpUri READ totpUri NOTIFY boundChanged)
+	Q_PROPERTY(QString toast READ toast NOTIFY toastChanged)
+	Q_PROPERTY(QAbstractItemModel* messages READ messages CONSTANT)
+
+public:
+	explicit MistViewModel(QString server, QObject* parent = nullptr);
+	~MistViewModel() override;
+
+	bool darkMode() const { return dark_mode_; }
+	bool chinese() const { return chinese_; }
+	bool reducedMotion() const { return reduced_motion_; }
+	bool bound() const { return bound_; }
+	bool online() const { return !live_id_.isEmpty(); }
+	bool connected() const { return !session_id_.isEmpty(); }
+	bool keepChat() const { return keep_chat_; }
+	bool busy() const { return busy_; }
+	bool incomingVisible() const { return !incoming_session_.isEmpty(); }
+	QString liveId() const { return live_id_; }
+	int identitySeconds() const { return identity_seconds_; }
+	QString statusText() const { return status_text_; }
+	QString sessionId() const { return session_id_; }
+	QString peerId() const { return peer_id_; }
+	QString incomingPeer() const { return incoming_peer_; }
+	QString oneTimeKey() const { return one_time_key_; }
+	QString totpSecret() const;
+	QString totpUri() const;
+	QString toast() const { return toast_; }
+	QAbstractItemModel* messages() { return &messages_; }
+
+	void setDarkMode(bool value);
+	void setChinese(bool value);
+	void setReducedMotion(bool value);
+
+	Q_INVOKABLE void copyText(const QString& value);
+	Q_INVOKABLE void rotateIdentity();
+	Q_INVOKABLE void generateKey();
+	Q_INVOKABLE void connectTarget(const QString& target, bool keep);
+	Q_INVOKABLE void redeemKey(const QString& key, bool keep);
+	Q_INVOKABLE void acceptIncoming();
+	Q_INVOKABLE void declineIncoming();
+	Q_INVOKABLE void sendMessage(const QString& text, bool burn, int burnSeconds);
+	Q_INVOKABLE void clearSession();
+	Q_INVOKABLE void emergencyStop();
+	Q_INVOKABLE void confirmTotp(const QString& code);
+	Q_INVOKABLE void resetTotp();
+
+signals:
+	void darkModeChanged();
+	void chineseChanged();
+	void reducedMotionChanged();
+	void boundChanged();
+	void onlineChanged();
+	void connectedChanged();
+	void busyChanged();
+	void incomingChanged();
+	void identityChanged();
+	void statusTextChanged();
+	void oneTimeKeyChanged();
+	void toastChanged();
+	void connectionPulse();
+	void messagePulse(bool outgoing);
+
+private:
+	void handleEvent(const mist::Json& event);
+	void refreshIdentity();
+	void tick();
+	void setBusy(bool value);
+	void setStatus(QString value);
+	void showToast(QString value);
+	void runClient(std::function<void(mist::Client&)> task);
+
+	std::shared_ptr<mist::Client> client_;
+	QFutureSynchronizer<void> futures_;
+	MessageListModel messages_;
+	QTimer tick_timer_;
+	QTimer toast_timer_;
+	bool dark_mode_ = false;
+	bool chinese_ = false;
+	bool reduced_motion_ = false;
+	bool bound_ = false;
+	bool keep_chat_ = false;
+	bool busy_ = false;
+	QString live_id_;
+	QString status_text_;
+	QString session_id_;
+	QString peer_id_;
+	QString incoming_session_;
+	QString incoming_peer_;
+	QString one_time_key_;
+	QString toast_;
+	qint64 identity_expires_at_ = 0;
+	int identity_seconds_ = 0;
+};

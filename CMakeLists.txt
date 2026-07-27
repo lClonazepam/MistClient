@@ -4,6 +4,8 @@ project(Mist LANGUAGES CXX)
 
 include(CTest)
 
+option(MIST_BUILD_QT_UI "Build the cross-platform Qt Quick desktop client when Qt 6 is available" ON)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -57,7 +59,7 @@ add_executable(mist_client
 
 target_link_libraries(mist_client PRIVATE mist_client_core)
 
-if(WIN32)
+if(WIN32 OR MIST_BUILD_QT_UI)
   if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
   endif()
@@ -74,7 +76,9 @@ if(WIN32)
     ${qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp
   )
   target_include_directories(mist_qrcode PUBLIC ${qrcodegen_SOURCE_DIR}/cpp)
+endif()
 
+if(WIN32)
   add_executable(mist_client_gui WIN32
     src/client/gui_win32.cpp
     src/client/mist_client_gui.rc
@@ -103,6 +107,63 @@ else()
     target_link_libraries(mist_client_gui PRIVATE mist_client_core ${GTK3_LIBRARIES})
   else()
     message(WARNING "GTK3 not found; mist_client_gui (Linux) will be skipped")
+  endif()
+endif()
+
+if(MIST_BUILD_QT_UI)
+  find_package(Qt6 6.5 QUIET COMPONENTS Quick QuickControls2 Concurrent)
+  if(Qt6_FOUND)
+    qt_standard_project_setup(REQUIRES 6.5)
+    qt_policy(SET QTP0004 NEW)
+
+    qt_add_executable(mist_client_qt
+      src/client/qt/main.cpp
+      src/client/qt/mist_view_model.cpp
+      src/client/qt/mist_view_model.h
+    )
+    if(WIN32)
+      target_sources(mist_client_qt PRIVATE src/client/mist_client_gui.rc)
+    endif()
+
+    qt_add_qml_module(mist_client_qt
+      URI Mist.Desktop
+      VERSION 1.0
+      QML_FILES
+        src/client/qt/qml/Main.qml
+        src/client/qt/qml/components/ParticleField.qml
+        src/client/qt/qml/components/SidebarButton.qml
+        src/client/qt/qml/components/ChatBubble.qml
+        src/client/qt/qml/components/ToggleRow.qml
+      RESOURCES
+        src/client/qt/icons/activity.svg
+        src/client/qt/icons/copy.svg
+        src/client/qt/icons/home.svg
+        src/client/qt/icons/key.svg
+        src/client/qt/icons/languages.svg
+        src/client/qt/icons/moon.svg
+        src/client/qt/icons/send.svg
+        src/client/qt/icons/settings.svg
+        src/client/qt/icons/shield.svg
+        src/client/qt/icons/sun.svg
+        src/client/qt/icons/trash.svg
+        src/client/qt/icons/zap.svg
+    )
+
+    target_link_libraries(mist_client_qt PRIVATE
+      mist_client_core
+      mist_qrcode
+      Qt6::Quick
+      Qt6::QuickControls2
+      Qt6::Concurrent
+    )
+    target_compile_definitions(mist_client_qt PRIVATE MIST_QT_UI=1)
+    if(WIN32)
+      target_compile_definitions(mist_client_qt PRIVATE UNICODE _UNICODE)
+      target_compile_options(mist_client_qt PRIVATE /utf-8)
+    endif()
+
+  else()
+    message(STATUS "Qt 6.5+ Quick/QuickControls2/Concurrent not found; mist_client_qt will be skipped")
   endif()
 endif()
 
