@@ -39,6 +39,20 @@ cmake --build build -j
 
 This produces `mist_client`, `mist_client_gui` (GTK3), and `mist_server`.
 
+## Qt Quick desktop client
+
+When Qt 6.5 or newer with Quick, Quick Controls 2, and Concurrent is available,
+CMake also builds `mist_client_qt`. It is the shared Windows and Ubuntu desktop
+interface with light/dark themes, English/Chinese switching, reduced motion,
+particle feedback, animated identity rotation, and ephemeral chat transitions.
+
+```bash
+cmake -S . -B out/qt -DMIST_BUILD_QT_UI=ON
+cmake --build out/qt --config Release --target mist_client_qt
+```
+
+The existing `mist_client_gui` target remains available when Qt is not installed.
+
 ## Run
 
 ```bash
