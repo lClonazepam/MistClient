@@ -5,7 +5,7 @@
   #error OutputDir must point to the release output directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.4.0"
 #endif
 #ifndef RepoRoot
   #error RepoRoot must point to the repository root
@@ -23,8 +23,7 @@ AppPublisher={#AppPublisher}
 DefaultDirName={autopf}\MIST Desktop
 DefaultGroupName=MIST Desktop
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
@@ -53,4 +52,9 @@ Name: "{autoprograms}\MIST Desktop"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\MIST Desktop"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""MIST Desktop P2P"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""MIST Desktop P2P"" dir=in action=allow program=""{app}\{#AppExeName}"" enable=yes profile=private protocol=TCP"; Flags: runhidden
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""MIST Desktop P2P"""; Flags: runhidden; RunOnceId: "RemoveMistP2PFirewall"
