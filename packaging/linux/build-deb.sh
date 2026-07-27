@@ -18,8 +18,30 @@ trap cleanup EXIT
 mkdir -p "$output_dir" "$package_root/DEBIAN" "$package_root/usr/bin" \
   "$package_root/usr/share/applications" "$package_root/usr/share/pixmaps"
 
-cmake -S "$repo_root" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
-  -DMIST_VERSION="$version" -DMIST_BUILD_QT_UI=ON -DBUILD_TESTING=OFF
+cmake_args=(
+  -S "$repo_root"
+  -B "$build_dir"
+  -DCMAKE_BUILD_TYPE=Release
+  -DMIST_VERSION="$version"
+  -DMIST_BUILD_QT_UI=ON
+  -DBUILD_TESTING=OFF
+)
+
+if [[ -n "${MIST_FETCHCONTENT_ROOT:-}" ]]; then
+  for dependency in httplib-src nlohmann_json-src qrcodegen-src; do
+    if [[ ! -d "$MIST_FETCHCONTENT_ROOT/$dependency" ]]; then
+      printf 'Missing dependency source: %s\n' "$MIST_FETCHCONTENT_ROOT/$dependency" >&2
+      exit 1
+    fi
+  done
+  cmake_args+=(
+    -DFETCHCONTENT_SOURCE_DIR_HTTPLIB="$MIST_FETCHCONTENT_ROOT/httplib-src"
+    -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON="$MIST_FETCHCONTENT_ROOT/nlohmann_json-src"
+    -DFETCHCONTENT_SOURCE_DIR_QRCODEGEN="$MIST_FETCHCONTENT_ROOT/qrcodegen-src"
+  )
+fi
+
+cmake "${cmake_args[@]}"
 cmake --build "$build_dir" --target mist_client_qt --parallel
 
 install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-desktop"
