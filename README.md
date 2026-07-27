@@ -53,6 +53,19 @@ cmake --build out/qt --config Release --target mist_client_qt
 
 The existing `mist_client_gui` target remains available when Qt is not installed.
 
+### Windows installer
+
+The packaging script builds the Qt client, deploys its platform and QML runtime,
+verifies the standalone application with development paths removed, and creates
+an Inno Setup installer plus SHA-256 checksum. Intermediate files are removed
+after a successful or failed run.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/windows/Build-WindowsInstaller.ps1
+```
+
+The default release destination is `E:\Mistrelease`.
+
 ## Run
 
 ```bash

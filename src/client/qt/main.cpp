@@ -1,10 +1,14 @@
 #include "mist_view_model.h"
 
 #include <QGuiApplication>
+#include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QQuickImageProvider>
 #include <QQuickStyle>
+#include <QTextStream>
 
 #include <qrcodegen.hpp>
 
@@ -13,6 +17,17 @@
 #include <functional>
 
 namespace {
+
+QFile* diagnostic_output = nullptr;
+QMutex diagnostic_mutex;
+
+void diagnosticMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+	QMutexLocker lock(&diagnostic_mutex);
+	if (!diagnostic_output) return;
+	QTextStream stream(diagnostic_output);
+	stream << qFormatLogMessage(type, context, message) << '\n';
+	stream.flush();
+}
 
 class QrImageProvider final : public QQuickImageProvider {
 public:
@@ -68,6 +83,16 @@ int main(int argc, char* argv[]) {
 		}
 	}
 
+	QFile diagnostic_file;
+	const QString diagnostic_log = qEnvironmentVariable("MIST_DIAGNOSTIC_LOG");
+	if (!diagnostic_log.isEmpty()) {
+		diagnostic_file.setFileName(diagnostic_log);
+		if (diagnostic_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+			diagnostic_output = &diagnostic_file;
+			qInstallMessageHandler(diagnosticMessageHandler);
+		}
+	}
+
 	MistViewModel view_model(server);
 	QQmlApplicationEngine engine;
 	engine.rootContext()->setContextProperty(QStringLiteral("mist"), &view_model);
@@ -76,5 +101,8 @@ int main(int argc, char* argv[]) {
 	QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
 		&app, [] { QCoreApplication::exit(EXIT_FAILURE); }, Qt::QueuedConnection);
 	engine.loadFromModule("Mist.Desktop", "Main");
-	return app.exec();
+	const int result = app.exec();
+	qInstallMessageHandler(nullptr);
+	diagnostic_output = nullptr;
+	return result;
 }
