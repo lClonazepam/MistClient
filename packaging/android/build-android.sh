@@ -24,11 +24,24 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$output_dir"
+openssl_crypto_library="$(find "$openssl_root" -type f -name 'libcrypto.a' -print -quit)"
+openssl_ssl_library="$(find "$openssl_root" -type f -name 'libssl.a' -print -quit)"
+openssl_include_dir="$openssl_root/include"
+
+if [[ -z "$openssl_crypto_library" || -z "$openssl_ssl_library" || ! -d "$openssl_include_dir" ]]; then
+  printf 'Android OpenSSL installation is incomplete: %s\n' "$openssl_root" >&2
+  exit 1
+fi
+
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$qt_android_root/lib/cmake/Qt6/qt.toolchain.cmake" \
   -DANDROID_SDK_ROOT="$android_sdk_root" \
   -DANDROID_NDK="$android_ndk_root" \
   -DOPENSSL_ROOT_DIR="$openssl_root" \
+  -DOPENSSL_INCLUDE_DIR="$openssl_include_dir" \
+  -DOPENSSL_CRYPTO_LIBRARY="$openssl_crypto_library" \
+  -DOPENSSL_SSL_LIBRARY="$openssl_ssl_library" \
+  -DOPENSSL_USE_STATIC_LIBS=TRUE \
   -DMIST_VERSION="$version" \
   -DMIST_LITE_DEFAULT="$lite" \
   -DMIST_BUILD_QT_UI=ON \

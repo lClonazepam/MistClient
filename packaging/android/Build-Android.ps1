@@ -15,6 +15,13 @@ $flavor = if ($Lite) { "Lite" } else { "Full" }
 $workRoot = Join-Path $OutputDir ".mist-android-$($flavor.ToLowerInvariant())"
 $buildDir = Join-Path $workRoot "build"
 $toolchain = Join-Path $QtAndroidRoot "lib\cmake\Qt6\qt.toolchain.cmake"
+$openSslIncludeDir = Join-Path $OpenSslRoot "include"
+$openSslCryptoLibrary = Get-ChildItem -LiteralPath $OpenSslRoot -Recurse -Filter "libcrypto.a" | Select-Object -First 1
+$openSslSslLibrary = Get-ChildItem -LiteralPath $OpenSslRoot -Recurse -Filter "libssl.a" | Select-Object -First 1
+
+if (-not $openSslCryptoLibrary -or -not $openSslSslLibrary -or -not (Test-Path -LiteralPath $openSslIncludeDir -PathType Container)) {
+    throw "Android OpenSSL installation is incomplete: $OpenSslRoot"
+}
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recurse -Force }
@@ -25,6 +32,10 @@ try {
         "-DANDROID_SDK_ROOT=$AndroidSdkRoot" `
         "-DANDROID_NDK=$AndroidNdkRoot" `
         "-DOPENSSL_ROOT_DIR=$OpenSslRoot" `
+        "-DOPENSSL_INCLUDE_DIR=$openSslIncludeDir" `
+        "-DOPENSSL_CRYPTO_LIBRARY=$($openSslCryptoLibrary.FullName)" `
+        "-DOPENSSL_SSL_LIBRARY=$($openSslSslLibrary.FullName)" `
+        -DOPENSSL_USE_STATIC_LIBS=TRUE `
         "-DMIST_VERSION=$Version" `
         "-DMIST_LITE_DEFAULT=$($Lite.IsPresent.ToString().ToUpperInvariant())" `
         -DMIST_BUILD_QT_UI=ON -DBUILD_TESTING=OFF
