@@ -72,8 +72,8 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
 	Q_PROPERTY(bool incomingVisible READ incomingVisible NOTIFY incomingChanged)
 	Q_PROPERTY(QString liveId READ liveId NOTIFY identityChanged)
-	Q_PROPERTY(int identitySeconds READ identitySeconds NOTIFY identityChanged)
-	Q_PROPERTY(double identityProgress READ identityProgress NOTIFY identityChanged)
+	Q_PROPERTY(int identitySeconds READ identitySeconds NOTIFY identityTimingChanged)
+	Q_PROPERTY(double identityProgress READ identityProgress NOTIFY identityTimingChanged)
 	Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
 	Q_PROPERTY(QString sessionId READ sessionId NOTIFY connectedChanged)
 	Q_PROPERTY(QString peerId READ peerId NOTIFY connectedChanged)
@@ -164,6 +164,7 @@ signals:
 	void busyChanged();
 	void incomingChanged();
 	void identityChanged();
+	void identityTimingChanged();
 	void statusTextChanged();
 	void oneTimeKeyChanged();
 	void toastChanged();
