@@ -8,16 +8,22 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <httplib.h>
 
 using mist::Json;
 
 namespace {
+
+#ifndef MIST_SERVER_VERSION
+#define MIST_SERVER_VERSION "0.5.0"
+#endif
 
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
@@ -33,6 +39,10 @@ struct Config {
 	std::size_t max_messages = 200;
 	std::size_t max_payload_bytes = 2 * 1024 * 1024;
 	std::size_t max_inbox_events = 100;
+	std::string minimum_client_version = MIST_SERVER_VERSION;
+	std::string latest_client_version = MIST_SERVER_VERSION;
+	std::string update_url;
+	std::string update_sha256;
 };
 
 struct Identity {
@@ -71,6 +81,7 @@ struct ServerState {
 	std::unordered_map<std::string, Identity> identities;
 	std::unordered_map<std::string, TempRoute> temp_routes;
 	std::unordered_map<std::string, OneTimeKey> one_time_keys;
+	std::unordered_map<std::string, OneTimeKey> used_one_time_keys;
 	std::unordered_map<std::string, Session> sessions;
 	std::unordered_map<std::string, std::deque<Json>> inboxes;
 	std::unordered_map<std::string, std::pair<std::size_t, TimePoint>> rate;
@@ -103,6 +114,35 @@ std::string makesessionid() {
 
 Json error_json(const std::string& error) {
 	return Json{{"error", error}};
+}
+
+std::vector<int> version_parts(const std::string& version) {
+	std::vector<int> parts;
+	std::stringstream input(version);
+	std::string part;
+	while (std::getline(input, part, '.') && parts.size() < 4) {
+		try { parts.push_back(std::stoi(part)); }
+		catch (...) { parts.push_back(0); }
+	}
+	while (parts.size() < 3) parts.push_back(0);
+	return parts;
+}
+
+bool version_less(const std::string& left, const std::string& right) {
+	return version_parts(left) < version_parts(right);
+}
+
+Json version_policy(const Json& body) {
+	const std::string client_version = body.value("client_version", "0.0.0");
+	return Json{
+		{"current_version", client_version},
+		{"minimum_version", config.minimum_client_version},
+		{"latest_version", config.latest_client_version},
+		{"update_required", version_less(client_version, config.minimum_client_version)},
+		{"update_available", version_less(client_version, config.latest_client_version)},
+		{"update_url", config.update_url},
+		{"update_sha256", config.update_sha256}
+	};
 }
 
 void respond(httplib::Response& res, int status, const Json& body) {
@@ -152,6 +192,31 @@ void push_event_locked(const std::string& client_id, Json event) {
 	while (inbox.size() > config.max_inbox_events) inbox.pop_front();
 }
 
+void force_client_offline_locked(const std::string& client_id) {
+	for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+		if (it->second.initiator_client_id != client_id && it->second.target_client_id != client_id) {
+			++it;
+			continue;
+		}
+		const auto peer = it->second.initiator_client_id == client_id
+			? it->second.target_client_id : it->second.initiator_client_id;
+		push_event_locked(peer, Json{
+			{"type", "peer_update_required"},
+			{"session_id", it->second.id},
+			{"minimum_version", config.minimum_client_version}
+		});
+		push_event_locked(peer, Json{
+			{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "peer_outdated"}
+		});
+		it = state.sessions.erase(it);
+	}
+	for (auto it = state.temp_routes.begin(); it != state.temp_routes.end();) {
+		if (it->second.client_id == client_id) it = state.temp_routes.erase(it);
+		else ++it;
+	}
+	state.identities.erase(client_id);
+}
+
 Json identity_public(const Identity& identity) {
 	return Json{
 		{"client_id", identity.client_id},
@@ -187,6 +252,12 @@ Identity* find_identity_by_temp_locked(const std::string& temp_id) {
 Json refresh_identity(const Json& body) {
 	const std::string client_id = body.value("client_id", "");
 	if (client_id.empty()) throw std::runtime_error("client_id_required");
+	const std::string client_version = body.value("client_version", "0.0.0");
+	if (version_less(client_version, config.minimum_client_version)) {
+		std::lock_guard<std::mutex> lock(state.mutex);
+		force_client_offline_locked(client_id);
+		throw std::runtime_error("client_update_required");
+	}
 	const std::string requested_temp_id = body.value("temp_id", "");
 	if (!mist::validtotpidentity(requested_temp_id)) throw std::runtime_error("invalid_totp_identity");
 	const Json public_key = body.value("public_key", Json::object());
@@ -227,12 +298,23 @@ Json redeem_key(const Json& body) {
 	std::lock_guard<std::mutex> lock(state.mutex);
 	const std::string hashed = mist::sha256hex(key);
 	auto it = state.one_time_keys.find(hashed);
-	if (it == state.one_time_keys.end() || it->second.expires_at <= now()) {
+	if (it == state.one_time_keys.end()) {
+		auto used = state.used_one_time_keys.find(hashed);
+		if (used != state.used_one_time_keys.end() && used->second.expires_at > now()) {
+			throw std::runtime_error("one_time_key_used");
+		}
+		state.used_one_time_keys.erase(hashed);
+		throw std::runtime_error("key_invalid_or_expired");
+	}
+	if (it->second.expires_at <= now()) {
 		state.one_time_keys.erase(hashed);
 		throw std::runtime_error("key_invalid_or_expired");
 	}
 	const std::string client_id = it->second.client_id;
+	const auto expires_at = it->second.expires_at;
 	state.one_time_keys.erase(it);
+	state.used_one_time_keys[hashed] = OneTimeKey{client_id, expires_at};
+	push_event_locked(client_id, Json{{"type", "one_time_key_used"}});
 	return Json{{"identity", identity_public(require_identity_locked(client_id))}};
 }
 
@@ -536,6 +618,10 @@ void cleanup_loop() {
 			if (it->second.expires_at <= t) it = state.one_time_keys.erase(it);
 			else ++it;
 		}
+		for (auto it = state.used_one_time_keys.begin(); it != state.used_one_time_keys.end();) {
+			if (it->second.expires_at <= t) it = state.used_one_time_keys.erase(it);
+			else ++it;
+		}
 		for (auto it = state.sessions.begin(); it != state.sessions.end();) {
 			if (it->second.expires_at <= t) {
 				push_event_locked(it->second.initiator_client_id, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "expired"}});
@@ -579,6 +665,10 @@ void parse_args(int argc, char** argv) {
 	}
 	if (const char* port = std::getenv("PORT")) config.port = std::stoi(port);
 	if (const char* host = std::getenv("HOST")) config.host = host;
+	if (const char* value = std::getenv("MIST_MIN_CLIENT_VERSION")) config.minimum_client_version = value;
+	if (const char* value = std::getenv("MIST_LATEST_CLIENT_VERSION")) config.latest_client_version = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL")) config.update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256")) config.update_sha256 = value;
 }
 
 }
@@ -599,6 +689,7 @@ int main(int argc, char** argv) {
 		});
 
 		post(server, "/identity/refresh", refresh_identity);
+		post(server, "/version/check", version_policy);
 		post(server, "/key/generate", generate_key);
 		post(server, "/key/redeem", redeem_key);
 		post(server, "/session/create", create_session);

@@ -9,12 +9,17 @@ Item {
     property bool burn: false
     property int burnSeconds: 0
     property bool read: false
+    property bool revealed: false
     property bool dark: false
     property bool reducedMotion: false
     property int modelRow: -1
     property int remaining: burnSeconds
-    property bool dissolving: false
+    property real entranceProgress: reducedMotion ? 1 : 0
+    property real fragmentProgress: 0
+    readonly property bool countdownActive: burn && remaining > 0 &&
+        ((outgoing && read) || (!outgoing && revealed))
     signal expired(int row)
+    signal revealRequested(int row)
 
     implicitHeight: bubble.height + 10
 
@@ -25,22 +30,12 @@ Item {
         anchors.right: root.outgoing ? parent.right : undefined
         anchors.left: root.outgoing ? undefined : parent.left
         radius: 8
-        color: root.outgoing
-            ? "#2aabee"
-            : (root.dark ? "#242b30" : "#ffffff")
+        color: root.outgoing ? "#2aabee" : (root.dark ? "#242b30" : "#ffffff")
         border.width: root.burn ? 1 : 0
         border.color: root.burn ? "#f0645a" : "transparent"
-        opacity: root.dissolving ? 0 : 1
-        scale: root.dissolving ? 0.96 : 1
-
-        Behavior on opacity {
-            enabled: !root.reducedMotion
-            NumberAnimation { duration: 420; easing.type: Easing.InCubic }
-        }
-        Behavior on scale {
-            enabled: !root.reducedMotion
-            NumberAnimation { duration: 420; easing.type: Easing.InCubic }
-        }
+        opacity: root.entranceProgress * (1 - root.fragmentProgress)
+        scale: 0.96 + root.entranceProgress * 0.04 - root.fragmentProgress * 0.025
+        clip: true
 
         Text {
             id: message
@@ -62,78 +57,103 @@ Item {
             anchors.bottomMargin: 8
             spacing: 6
             Text {
-                visible: root.burn
+                visible: root.burn && (root.outgoing ? root.read : root.revealed)
                 text: root.remaining + "s"
                 color: root.outgoing ? "#ddf5ff" : "#f0645a"
                 font.pixelSize: 11
             }
             Text {
                 text: root.timeText + (root.outgoing ? (root.read ? "  ✓✓" : "  ✓") : "")
-                color: root.outgoing ? "#ddf5ff" : (root.dark ? "#71808a" : "#71808a")
+                color: root.outgoing ? "#ddf5ff" : "#71808a"
                 font.pixelSize: 11
             }
         }
 
-        Repeater {
-            model: root.burn ? 22 : 0
-            Rectangle {
-                required property int index
-
-                width: index % 5 === 0 ? 3 : 2
-                height: width
-                radius: width / 2
-                x: root.dissolving
-                    ? bubble.width / 2 + Math.cos(index * 2.399) * (50 + index * 4)
-                    : (index * 47 + 19) % Math.max(1, bubble.width)
-                y: root.dissolving
-                    ? bubble.height / 2 + Math.sin(index * 2.399) * (30 + index * 3)
-                    : (index * 31 + 11) % Math.max(1, bubble.height)
-                color: index % 4 === 0 ? "#e9a23b" : "#f0645a"
-                opacity: root.dissolving ? 0 : 0.34
-                Behavior on x {
-                    enabled: !root.reducedMotion
-                    NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
+        Canvas {
+            id: privacyMask
+            anchors.fill: parent
+            visible: root.burn && !root.outgoing && !root.revealed
+            property int phase: 0
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.fillStyle = root.dark ? "#20272c" : "#e7edf0"
+                ctx.fillRect(0, 0, width, height)
+                for (var y = -8; y < height + 8; y += 7) {
+                    for (var x = -8; x < width + 8; x += 7) {
+                        var seed = (x * 17 + y * 31 + phase * 13) % 19
+                        ctx.globalAlpha = 0.18 + (seed % 7) * 0.055
+                        ctx.fillStyle = seed % 4 === 0 ? "#2aabee" : (root.dark ? "#8b99a2" : "#62737d")
+                        ctx.fillRect(x + ((y + phase) % 5), y + ((x - phase) % 4), 2, 2)
+                    }
                 }
-                Behavior on y {
-                    enabled: !root.reducedMotion
-                    NumberAnimation { duration: 420; easing.type: Easing.OutCubic }
-                }
-                Behavior on opacity {
-                    enabled: !root.reducedMotion
-                    NumberAnimation { duration: 420 }
+                ctx.globalAlpha = 1
+            }
+            Timer {
+                interval: 80
+                repeat: true
+                running: privacyMask.visible && !root.reducedMotion
+                onTriggered: {
+                    privacyMask.phase = (privacyMask.phase + 1) % 40
+                    privacyMask.requestPaint()
                 }
             }
+            Component.onCompleted: requestPaint()
+        }
+
+        TapHandler {
+            enabled: root.burn && !root.outgoing && !root.revealed
+            onTapped: root.revealRequested(root.modelRow)
+        }
+    }
+
+    Repeater {
+        model: root.burn ? 48 : 0
+        Rectangle {
+            required property int index
+            readonly property int columns: 8
+            readonly property real tileWidth: bubble.width / columns
+            readonly property real tileHeight: bubble.height / 6
+            readonly property real originX: bubble.x + (index % columns) * tileWidth
+            readonly property real originY: bubble.y + Math.floor(index / columns) * tileHeight
+            width: tileWidth + 0.5
+            height: tileHeight + 0.5
+            x: originX + (((index * 37) % 17) - 8) * root.fragmentProgress * 3.2
+            y: originY + (((index * 23) % 19) - 9) * root.fragmentProgress * 2.4
+            rotation: (((index * 29) % 21) - 10) * root.fragmentProgress
+            color: root.outgoing ? "#2aabee" : (root.dark ? "#242b30" : "#ffffff")
+            opacity: root.fragmentProgress > 0 ? (1 - root.fragmentProgress) * 0.92 : 0
+            visible: opacity > 0
         }
     }
 
     Timer {
         interval: 1000
         repeat: true
-        running: root.burn && !root.dissolving && root.remaining > 0
+        running: root.countdownActive && root.fragmentProgress === 0
         onTriggered: {
             root.remaining -= 1
-            if (root.remaining <= 0) {
-                root.dissolving = true
-                removeTimer.start()
-            }
+            if (root.remaining <= 0)
+                fragment.start()
         }
-    }
-    Timer {
-        id: removeTimer
-        interval: root.reducedMotion ? 20 : 440
-        onTriggered: root.expired(root.modelRow)
     }
 
-    Component.onCompleted: {
-        if (!root.reducedMotion) {
-            bubble.opacity = 0
-            bubble.scale = 0.94
-            entrance.start()
-        }
-    }
-    ParallelAnimation {
+    NumberAnimation {
         id: entrance
-        NumberAnimation { target: bubble; property: "opacity"; to: 1; duration: 180 }
-        NumberAnimation { target: bubble; property: "scale"; to: 1; duration: 220; easing.type: Easing.OutBack }
+        target: root
+        property: "entranceProgress"
+        to: 1
+        duration: root.reducedMotion ? 0 : 220
+        easing.type: Easing.OutBack
     }
+    NumberAnimation {
+        id: fragment
+        target: root
+        property: "fragmentProgress"
+        to: 1
+        duration: root.reducedMotion ? 20 : 520
+        easing.type: Easing.InCubic
+        onFinished: root.expired(root.modelRow)
+    }
+
+    Component.onCompleted: entrance.start()
 }

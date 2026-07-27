@@ -71,6 +71,10 @@ int main(int argc, char** argv) {
 	try {
 		const Api api(argc > 1 ? argv[1] : "http://127.0.0.1:18080");
 		api.wait_until_ready();
+		const auto old_policy = api.post("/version/check", Json{{"client_version", "0.4.0"}});
+		require(old_policy.value("update_required", false), "minimum_version_not_enforced");
+		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.5.0"}});
+		require(!current_policy.value("update_required", true), "current_version_rejected");
 
 		const std::string alice_id = mist::randombase64url(24);
 		const std::string bob_id = mist::randombase64url(24);
@@ -85,11 +89,11 @@ int main(int argc, char** argv) {
 
 		const auto alice_identity = api.post("/identity/refresh", Json{
 			{"client_id", alice_id}, {"public_key", public_key(alice_pair)},
-				{"temp_id", alice_temp_id}, {"rotate", true}
+				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.5.0"}
 		});
 		const auto bob_identity = api.post("/identity/refresh", Json{
 			{"client_id", bob_id}, {"public_key", public_key(bob_pair)},
-				{"temp_id", bob_temp_id}, {"rotate", true}
+				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.5.0"}
 		});
 		require(alice_identity["identity"]["temp_id"] == alice_temp_id, "alice_identity_failed");
 
@@ -97,7 +101,10 @@ int main(int argc, char** argv) {
 		const std::string one_time_key = generated["one_time_key"].get<std::string>();
 		const auto redeemed = api.post("/key/redeem", Json{{"one_time_key", one_time_key}});
 		require(redeemed["identity"]["client_id"] == bob_id, "one_time_key_target_mismatch");
-		api.post("/key/redeem", Json{{"one_time_key", one_time_key}}, 422);
+		const auto reused = api.post("/key/redeem", Json{{"one_time_key", one_time_key}}, 422);
+		require(reused.value("error", "") == "one_time_key_used", "used_key_state_missing");
+		const auto key_owner_events = api.post("/inbox/poll", Json{{"client_id", bob_id}})["events"];
+		require(has_event(key_owner_events, "one_time_key_used"), "key_owner_notification_missing");
 
 		const auto created = api.post("/session/create", Json{
 			{"client_id", alice_id},
@@ -145,6 +152,38 @@ int main(int argc, char** argv) {
 		const auto emergency_key = api.post("/key/generate", Json{{"client_id", bob_id}})["one_time_key"];
 		api.post("/emergency/stop", Json{{"client_id", bob_id}});
 		api.post("/key/redeem", Json{{"one_time_key", emergency_key}}, 422);
+
+		const std::string charlie_id = mist::randombase64url(24);
+		const std::string dave_id = mist::randombase64url(24);
+		auto charlie_pair = mist::createx25519keypair();
+		auto dave_pair = mist::createx25519keypair();
+		auto charlie_totp = mist::create_totp_binding();
+		auto dave_totp = mist::create_totp_binding();
+		const auto charlie_identity = api.post("/identity/refresh", Json{
+			{"client_id", charlie_id}, {"public_key", public_key(charlie_pair)},
+			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.5.0"}
+		});
+		const auto dave_identity = api.post("/identity/refresh", Json{
+			{"client_id", dave_id}, {"public_key", public_key(dave_pair)},
+			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.5.0"}
+		});
+		const auto update_session = api.post("/session/create", Json{
+			{"client_id", charlie_id}, {"target_temp_id", dave_identity["identity"]["temp_id"]},
+			{"policy", Json{{"keep_alive", true}, {"ttl_ms", 60000}, {"max_messages", 20}}}
+		});
+		api.post("/inbox/poll", Json{{"client_id", dave_id}});
+		api.post("/session/accept", Json{
+			{"client_id", dave_id}, {"session_id", update_session["session_id"]}, {"accept", true}
+		});
+		api.post("/inbox/poll", Json{{"client_id", charlie_id}});
+		api.post("/identity/refresh", Json{
+			{"client_id", dave_id}, {"public_key", public_key(dave_pair)},
+			{"temp_id", dave_identity["identity"]["temp_id"]}, {"client_version", "0.4.0"}
+		}, 422);
+		const auto peer_update_events = api.post("/inbox/poll", Json{{"client_id", charlie_id}})["events"];
+		require(has_event(peer_update_events, "peer_update_required"), "peer_update_notice_missing");
+		require(event_of_type(peer_update_events, "session_closed").value("reason", "") == "peer_outdated",
+			"peer_outdated_close_missing");
 
 		std::cout << "api flow passed\n";
 		return 0;

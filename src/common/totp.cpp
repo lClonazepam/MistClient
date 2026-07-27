@@ -124,12 +124,22 @@ std::string totp_identity(const TotpBinding& binding, std::int64_t unix_seconds)
 	return "MIST-" + binding.prefix + "-" + totpcode(binding.secret_base32, unix_seconds);
 }
 
+std::string totp_identity(const TotpBinding& binding, std::int64_t unix_seconds, char rotation_suffix) {
+	const auto value = static_cast<unsigned char>(rotation_suffix);
+	if (!std::isalnum(value)) throw std::runtime_error("invalid_rotation_suffix");
+	return totp_identity(binding, unix_seconds) + "-" + static_cast<char>(std::toupper(value));
+}
+
 bool validtotpidentity(const std::string& identity) {
-	if (identity.size() != 16 || identity.compare(0, 5, "MIST-") != 0 || identity[9] != '-') return false;
+	if ((identity.size() != 16 && identity.size() != 18) ||
+		identity.compare(0, 5, "MIST-") != 0 || identity[9] != '-') return false;
 	for (std::size_t i = 5; i < 9; ++i) {
 		if (base32_value(identity[i]) < 0) return false;
 	}
-	return std::all_of(identity.begin() + 10, identity.end(), [](unsigned char ch) { return std::isdigit(ch); });
+	if (!std::all_of(identity.begin() + 10, identity.begin() + 16,
+		[](unsigned char ch) { return std::isdigit(ch); })) return false;
+	return identity.size() == 16 ||
+		(identity[16] == '-' && std::isalnum(static_cast<unsigned char>(identity[17])));
 }
 
 std::string totp_uri(const TotpBinding& binding) {

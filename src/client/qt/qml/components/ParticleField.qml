@@ -20,7 +20,7 @@ Item {
         opacity: 0.72
 
         property var motes: []
-        property var sparks: []
+		property var ripples: []
 
         function initialize() {
             motes = []
@@ -41,21 +41,9 @@ Item {
         function emitBurst() {
             if (root.reducedMotion)
                 return
-            var next = []
-            var cx = width * 0.56
-            var cy = height * 0.42
-            for (var i = 0; i < 42; ++i) {
-                var angle = i * 2.399963
-                var speed = 0.7 + (i % 8) * 0.12
-                next.push({
-                    x: cx, y: cy,
-                    vx: Math.cos(angle) * speed,
-                    vy: Math.sin(angle) * speed,
-                    life: 1,
-                    tone: i % 4 === 0 ? 1 : 0
-                })
-            }
-            sparks = next
+			var next = ripples.slice(0)
+			next.push({ x: root.pointerX, y: root.pointerY, radius: 8, life: 1 })
+			ripples = next
         }
 
         function step() {
@@ -80,17 +68,14 @@ Item {
                 if (p.y > h + 8) p.y = -8
             }
             var alive = []
-            for (var j = 0; j < sparks.length; ++j) {
-                var s = sparks[j]
-                s.x += s.vx
-                s.y += s.vy
-                s.vx *= 0.982
-                s.vy *= 0.982
-                s.life -= 0.018
-                if (s.life > 0)
-                    alive.push(s)
+            for (var j = 0; j < ripples.length; ++j) {
+                var ripple = ripples[j]
+				ripple.radius += 1.6
+				ripple.life -= 0.025
+                if (ripple.life > 0)
+                    alive.push(ripple)
             }
-            sparks = alive
+			ripples = alive
             requestPaint()
         }
 
@@ -105,13 +90,28 @@ Item {
                 ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2)
                 ctx.fill()
             }
-            for (var j = 0; j < sparks.length; ++j) {
-                var s = sparks[j]
-                ctx.globalAlpha = Math.max(0, s.life * 0.55)
-                ctx.fillStyle = s.tone ? root.secondary : root.accent
+			for (var a = 0; a < motes.length; ++a) {
+				for (var b = a + 1; b < motes.length; ++b) {
+					var dx = motes[a].x - motes[b].x
+					var dy = motes[a].y - motes[b].y
+					var distance = Math.sqrt(dx * dx + dy * dy)
+					if (distance > 74) continue
+					ctx.globalAlpha = (1 - distance / 74) * 0.055
+					ctx.strokeStyle = root.accent
+					ctx.beginPath()
+					ctx.moveTo(motes[a].x, motes[a].y)
+					ctx.lineTo(motes[b].x, motes[b].y)
+					ctx.stroke()
+				}
+			}
+            for (var j = 0; j < ripples.length; ++j) {
+                var ripple = ripples[j]
+				ctx.globalAlpha = Math.max(0, ripple.life * 0.16)
+				ctx.strokeStyle = root.secondary
+				ctx.lineWidth = 1
                 ctx.beginPath()
-                ctx.arc(s.x, s.y, 1.2 + s.life * 1.8, 0, Math.PI * 2)
-                ctx.fill()
+				ctx.arc(ripple.x, ripple.y, ripple.radius, 0, Math.PI * 2)
+				ctx.stroke()
             }
             ctx.globalAlpha = 1
         }
