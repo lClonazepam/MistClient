@@ -30,6 +30,23 @@ int main() {
 		const mist::Json envelope = mist::encrypt_json(alice_key, payload);
 		require(mist::decrypt_json(bob_key, envelope) == payload, "aes_gcm_roundtrip_failed");
 
+		const std::vector<std::uint8_t> chunk{0, 1, 2, 3, 254, 255};
+		const auto chunk_envelope = mist::encrypt_bytes(alice_key, chunk, "transfer:4");
+		require(mist::decrypt_bytes(bob_key, chunk_envelope, "transfer:4") == chunk,
+			"aes_gcm_binary_roundtrip_failed");
+		bool aad_rejected = false;
+		try {
+			static_cast<void>(mist::decrypt_bytes(bob_key, chunk_envelope, "transfer:5"));
+		}
+		catch (...) {
+			aad_rejected = true;
+		}
+		require(aad_rejected, "aes_gcm_aad_tamper_not_rejected");
+		const std::vector<std::uint8_t> empty;
+		const auto empty_envelope = mist::encrypt_bytes(alice_key, empty, "empty");
+		require(mist::decrypt_bytes(bob_key, empty_envelope, "empty").empty(),
+			"aes_gcm_empty_binary_roundtrip_failed");
+
 		mist::Json tampered = envelope;
 		std::string ciphertext = tampered["ciphertext"].get<std::string>();
 		require(!ciphertext.empty(), "ciphertext_empty");

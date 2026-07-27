@@ -164,6 +164,7 @@ void Client::start() {
 void Client::stop() {
 	running_ = false;
 	if (poller_.joinable()) poller_.join();
+	file_transfers_.stop();
 }
 
 Json Client::post_json(const std::string& path, const Json& body) {
@@ -335,6 +336,49 @@ Json Client::send_message(const std::string& session_id, const std::string& text
 	return result;
 }
 
+Json Client::offer_file(const std::string& session_id, const std::string& file_path) {
+	ClientSession session;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = sessions_.find(session_id);
+		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
+		if (!it->second.keep_alive) throw std::runtime_error("file_transfer_requires_persistent_session");
+		session = it->second;
+	}
+	Json offer = file_transfers_.provide(file_path, session.aes_key, session.expires_at);
+	try {
+		Json payload = offer;
+		payload["created_at"] = systemtimems();
+		Json result = post_json("/session/relay", Json{
+			{"client_id", client_id_},
+			{"session_id", session_id},
+			{"envelope", encrypt_json(session.aes_key, payload)}
+		});
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			session_transfers_[session_id].push_back(offer.at("transfer_id").get<std::string>());
+		}
+		result["offer"] = std::move(offer);
+		return result;
+	}
+	catch (...) {
+		file_transfers_.cancel(offer.value("transfer_id", ""));
+		throw;
+	}
+}
+
+Json Client::download_file(const std::string& session_id, const Json& offer,
+	const std::string& destination_directory, TransferProgress progress) {
+	ClientSession session;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = sessions_.find(session_id);
+		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
+		session = it->second;
+	}
+	return file_transfers_.download(offer, session.aes_key, destination_directory, std::move(progress));
+}
+
 void Client::acknowledge_message(const std::string& session_id, const std::string& message_id) {
 	post_json("/message/read", Json{
 		{"client_id", client_id_}, {"session_id", session_id}, {"message_id", message_id}
@@ -356,14 +400,22 @@ Json Client::close_session(const std::string& session_id, const std::string& rea
 }
 
 void Client::clear_local_session(const std::string& session_id) {
+	std::vector<std::string> transfers;
 	std::lock_guard<std::mutex> lock(mutex_);
 	if (session_id.empty()) {
+		for (const auto& [id, values] : session_transfers_) transfers.insert(transfers.end(), values.begin(), values.end());
 		pending_offers_.clear();
 		sessions_.clear();
+		session_transfers_.clear();
+		for (const auto& transfer : transfers) file_transfers_.cancel(transfer);
 		return;
 	}
+	const auto transfer_it = session_transfers_.find(session_id);
+	if (transfer_it != session_transfers_.end()) transfers = transfer_it->second;
 	pending_offers_.erase(session_id);
 	sessions_.erase(session_id);
+	session_transfers_.erase(session_id);
+	for (const auto& transfer : transfers) file_transfers_.cancel(transfer);
 }
 
 TotpBinding Client::totp_binding() const {
@@ -406,9 +458,9 @@ void Client::reset_totp_binding() {
 		std::lock_guard<std::mutex> lock(mutex_);
 		totp_binding_ = binding;
 		temp_id_.clear();
-		pending_offers_.clear();
-		sessions_.clear();
 	}
+	clear_local_session();
+	file_transfers_.stop();
 	stopped_ = false;
 	emit_event(Json{{"type", "totp_binding_required"}, {"prefix", binding.prefix}});
 }
@@ -418,9 +470,9 @@ void Client::emergency_stop() {
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		temp_id_.clear();
-		pending_offers_.clear();
-		sessions_.clear();
 	}
+	clear_local_session();
+	file_transfers_.stop();
 	stopped_ = true;
 }
 
@@ -488,9 +540,7 @@ void Client::handle_event(Json event) {
 		return;
 	}
 	else if (type == "session_closed") {
-		std::lock_guard<std::mutex> lock(mutex_);
-		sessions_.erase(event.value("session_id", ""));
-		pending_offers_.erase(event.value("session_id", ""));
+		clear_local_session(event.value("session_id", ""));
 	}
 	else if (type == "session_extended") {
 		std::lock_guard<std::mutex> lock(mutex_);

@@ -7,6 +7,7 @@
 #include <QFutureSynchronizer>
 #include <QObject>
 #include <QTimer>
+#include <QUrl>
 
 #include <functional>
 #include <memory>
@@ -68,6 +69,12 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(QString totpSecret READ totpSecret NOTIFY boundChanged)
 	Q_PROPERTY(QString totpUri READ totpUri NOTIFY boundChanged)
 	Q_PROPERTY(QString toast READ toast NOTIFY toastChanged)
+	Q_PROPERTY(bool fileOfferVisible READ fileOfferVisible NOTIFY fileOfferChanged)
+	Q_PROPERTY(bool fileTransferring READ fileTransferring NOTIFY fileTransferChanged)
+	Q_PROPERTY(QString fileName READ fileName NOTIFY fileOfferChanged)
+	Q_PROPERTY(QString fileSizeText READ fileSizeText NOTIFY fileOfferChanged)
+	Q_PROPERTY(QString fileTransferStatus READ fileTransferStatus NOTIFY fileTransferChanged)
+	Q_PROPERTY(double fileTransferProgress READ fileTransferProgress NOTIFY fileTransferChanged)
 	Q_PROPERTY(QAbstractItemModel* messages READ messages CONSTANT)
 
 public:
@@ -93,6 +100,12 @@ public:
 	QString totpSecret() const;
 	QString totpUri() const;
 	QString toast() const { return toast_; }
+	bool fileOfferVisible() const { return !incoming_file_offer_.empty(); }
+	bool fileTransferring() const { return file_transferring_; }
+	QString fileName() const { return file_name_; }
+	QString fileSizeText() const { return file_size_text_; }
+	QString fileTransferStatus() const { return file_transfer_status_; }
+	double fileTransferProgress() const { return file_transfer_progress_; }
 	QAbstractItemModel* messages() { return &messages_; }
 
 	void setDarkMode(bool value);
@@ -107,6 +120,9 @@ public:
 	Q_INVOKABLE void acceptIncoming();
 	Q_INVOKABLE void declineIncoming();
 	Q_INVOKABLE void sendMessage(const QString& text, bool burn, int burnSeconds);
+	Q_INVOKABLE void offerFile(const QUrl& fileUrl);
+	Q_INVOKABLE void acceptFile(const QUrl& directoryUrl);
+	Q_INVOKABLE void declineFile();
 	Q_INVOKABLE void clearSession();
 	Q_INVOKABLE void emergencyStop();
 	Q_INVOKABLE void confirmTotp(const QString& code);
@@ -127,6 +143,9 @@ signals:
 	void toastChanged();
 	void connectionPulse();
 	void messagePulse(bool outgoing);
+	void fileOfferChanged();
+	void fileTransferChanged();
+	void fileTransferPulse();
 
 private:
 	void handleEvent(const mist::Json& event);
@@ -156,6 +175,13 @@ private:
 	QString incoming_peer_;
 	QString one_time_key_;
 	QString toast_;
+	mist::Json incoming_file_offer_;
+	QString incoming_file_session_;
+	QString file_name_;
+	QString file_size_text_;
+	QString file_transfer_status_;
+	double file_transfer_progress_ = 0.0;
+	bool file_transferring_ = false;
 	qint64 identity_expires_at_ = 0;
 	int identity_seconds_ = 0;
 };

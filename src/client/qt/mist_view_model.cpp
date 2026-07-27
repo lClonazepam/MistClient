@@ -8,6 +8,22 @@
 #include <algorithm>
 #include <chrono>
 
+namespace {
+
+QString formatBytes(std::uint64_t bytes) {
+	static const char* units[] = {"B", "KB", "MB", "GB"};
+	double value = static_cast<double>(bytes);
+	int unit = 0;
+	while (value >= 1024.0 && unit < 3) {
+		value /= 1024.0;
+		++unit;
+	}
+	return QStringLiteral("%1 %2").arg(value, 0, unit == 0 ? 'f' : 'f', unit == 0 ? 0 : 1)
+		.arg(QString::fromLatin1(units[unit]));
+}
+
+}
+
 MessageListModel::MessageListModel(QObject* parent) : QAbstractListModel(parent) {}
 
 int MessageListModel::rowCount(const QModelIndex& parent) const {
@@ -103,8 +119,8 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 }
 
 MistViewModel::~MistViewModel() {
-	futures_.waitForFinished();
 	if (client_) client_->stop();
+	futures_.waitForFinished();
 }
 
 QString MistViewModel::totpSecret() const {
@@ -250,6 +266,120 @@ void MistViewModel::sendMessage(const QString& text, bool burn, int burnSeconds)
 	});
 }
 
+void MistViewModel::offerFile(const QUrl& fileUrl) {
+	if (!client_ || session_id_.isEmpty()) return;
+	if (!keep_chat_) {
+		showToast(chinese_ ? QStringLiteral("文件提取需要持续加密会话")
+			: QStringLiteral("File transfer requires a persistent session"));
+		return;
+	}
+	const QString path = fileUrl.toLocalFile();
+	if (path.isEmpty()) return;
+	setBusy(true);
+	file_transferring_ = true;
+	file_transfer_progress_ = 0.0;
+	file_transfer_status_ = chinese_ ? QStringLiteral("正在准备加密文件") : QStringLiteral("Preparing encrypted file");
+	emit fileTransferChanged();
+	const auto client = client_;
+	const QString session = session_id_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, session, path] {
+		QString error;
+		QString name;
+		QString size;
+		try {
+			const auto result = client->offer_file(session.toStdString(), path.toUtf8().toStdString());
+			const auto offer = result.at("offer");
+			name = QString::fromStdString(offer.value("name", ""));
+			size = formatBytes(offer.value("size", 0ULL));
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, error, name, size] {
+			if (!guard) return;
+			guard->setBusy(false);
+			guard->file_transferring_ = false;
+			guard->file_transfer_progress_ = error.isEmpty() ? 1.0 : 0.0;
+			guard->file_transfer_status_ = error.isEmpty()
+				? (guard->chinese_ ? QStringLiteral("文件已提供，等待对方提取") : QStringLiteral("File offered to peer"))
+				: error;
+			if (error.isEmpty()) {
+				guard->messages_.append((guard->chinese_ ? QStringLiteral("已提供文件 · ") : QStringLiteral("File offered · ")) +
+					name + QStringLiteral(" · ") + size, true, false, 0);
+				emit guard->messagePulse(true);
+			}
+			else guard->showToast(error);
+			emit guard->fileTransferChanged();
+		}, Qt::QueuedConnection);
+	}));
+}
+
+void MistViewModel::acceptFile(const QUrl& directoryUrl) {
+	if (!client_ || incoming_file_offer_.empty() || incoming_file_session_.isEmpty() || file_transferring_) return;
+	const QString directory = directoryUrl.toLocalFile();
+	if (directory.isEmpty()) return;
+	const auto client = client_;
+	const auto offer = incoming_file_offer_;
+	const QString session = incoming_file_session_;
+	const QString offered_name = file_name_;
+	incoming_file_offer_.clear();
+	incoming_file_session_.clear();
+	file_transferring_ = true;
+	file_transfer_progress_ = 0.0;
+	file_transfer_status_ = chinese_ ? QStringLiteral("正在从对端提取") : QStringLiteral("Downloading from peer");
+	emit fileOfferChanged();
+	emit fileTransferChanged();
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, offer, session, directory, offered_name] {
+		QString error;
+		QString saved_path;
+		try {
+			const auto result = client->download_file(session.toStdString(), offer, directory.toUtf8().toStdString(),
+				[guard](std::uint64_t current, std::uint64_t total) {
+					if (!guard) return;
+					const double value = total == 0 ? 1.0 : static_cast<double>(current) / static_cast<double>(total);
+					QMetaObject::invokeMethod(guard, [guard, value] {
+						if (!guard) return;
+						guard->file_transfer_progress_ = value;
+						emit guard->fileTransferChanged();
+					}, Qt::QueuedConnection);
+				});
+			saved_path = QString::fromStdString(result.value("path", ""));
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, error, saved_path, offered_name] {
+			if (!guard) return;
+			guard->file_transferring_ = false;
+			guard->file_transfer_status_ = error.isEmpty()
+				? (guard->chinese_ ? QStringLiteral("提取完成并通过完整性校验") : QStringLiteral("Download complete and verified"))
+				: error;
+			if (error.isEmpty()) {
+				guard->file_transfer_progress_ = 1.0;
+				guard->messages_.append((guard->chinese_ ? QStringLiteral("已接收文件 · ") : QStringLiteral("File received · ")) +
+					offered_name, false, false, 0);
+				guard->showToast(saved_path);
+				emit guard->fileTransferPulse();
+			}
+			else {
+				guard->file_transfer_progress_ = 0.0;
+				guard->showToast(error);
+			}
+			emit guard->fileTransferChanged();
+		}, Qt::QueuedConnection);
+	}));
+}
+
+void MistViewModel::declineFile() {
+	incoming_file_offer_.clear();
+	incoming_file_session_.clear();
+	file_name_.clear();
+	file_size_text_.clear();
+	emit fileOfferChanged();
+}
+
 void MistViewModel::clearSession() {
 	const QString session = session_id_;
 	if (client_) runClient([session](mist::Client& client) {
@@ -260,6 +390,7 @@ void MistViewModel::clearSession() {
 	peer_id_.clear();
 	keep_chat_ = false;
 	messages_.clear();
+	declineFile();
 	emit connectedChanged();
 }
 
@@ -269,6 +400,7 @@ void MistViewModel::emergencyStop() {
 	session_id_.clear();
 	peer_id_.clear();
 	messages_.clear();
+	declineFile();
 	emit identityChanged();
 	emit onlineChanged();
 	emit connectedChanged();
@@ -342,6 +474,25 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 	}
 	else if (type == "message") {
 		const auto payload = event.value("payload", mist::Json::object());
+		if (payload.value("kind", "") == "file_offer") {
+			try {
+				if (!keep_chat_) throw std::runtime_error("file_transfer_requires_persistent_session");
+				mist::validate_file_offer(payload);
+				incoming_file_offer_ = payload;
+				incoming_file_session_ = QString::fromStdString(event.value("session_id", ""));
+				file_name_ = QString::fromStdString(payload.value("name", ""));
+				file_size_text_ = formatBytes(payload.value("size", 0ULL));
+				emit fileOfferChanged();
+				emit fileTransferPulse();
+			}
+			catch (const std::exception& error) {
+				showToast(QString::fromUtf8(error.what()));
+			}
+			const std::string session = event.value("session_id", "");
+			const std::string message = event.value("message_id", "");
+			runClient([session, message](mist::Client& client) { client.acknowledge_message(session, message); });
+			return;
+		}
 		const bool burn = payload.value("burn_after_read", false);
 		const int seconds = payload.value("burn_after_seconds", 0);
 		messages_.append(QString::fromStdString(payload.value("text", "")), false, burn, seconds);
@@ -354,6 +505,7 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 		messages_.markLastOutgoingRead();
 	}
 	else if (type == "session_closed") {
+		if (incoming_file_session_ == QString::fromStdString(event.value("session_id", ""))) declineFile();
 		session_id_.clear();
 		peer_id_.clear();
 		keep_chat_ = false;

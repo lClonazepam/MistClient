@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mist/crypto.h"
+#include "mist/file_transfer.h"
 #include "mist/totp.h"
 
 #include <atomic>
@@ -51,6 +52,9 @@ public:
 	Json answer_session(const std::string& session_id, bool accept);
 	Json send_message(const std::string& session_id, const std::string& text,
 		bool burn_after_read = false, int burn_after_seconds = 0);
+	Json offer_file(const std::string& session_id, const std::string& file_path);
+	Json download_file(const std::string& session_id, const Json& offer,
+		const std::string& destination_directory, TransferProgress progress = {});
 	void acknowledge_message(const std::string& session_id, const std::string& message_id);
 	Json close_session(const std::string& session_id, const std::string& reason = "closed");
 	void clear_local_session(const std::string& session_id = {});
@@ -82,6 +86,8 @@ private:
 	std::int64_t temp_expires_at_ = 0;
 	std::map<std::string, Json> pending_offers_;
 	std::map<std::string, ClientSession> sessions_;
+	std::map<std::string, std::vector<std::string>> session_transfers_;
+	FileTransferManager file_transfers_;
 	EventHandler on_event_;
 	ErrorHandler on_error_;
 	std::atomic<bool> running_{false};

@@ -96,8 +96,14 @@ std::vector<std::uint8_t> derive_aes_key(EVP_PKEY* private_key, const std::strin
 }
 
 Json encrypt_json(const std::vector<std::uint8_t>& key, const Json& payload) {
+	const std::string encoded = payload.dump();
+	return encrypt_bytes(key,
+		std::vector<std::uint8_t>(encoded.begin(), encoded.end()));
+}
+
+Json encrypt_bytes(const std::vector<std::uint8_t>& key,
+	const std::vector<std::uint8_t>& plaintext, const std::string& aad) {
 	if (key.size() != 32) throw std::runtime_error("aes_key_must_be_32_bytes");
-	const std::string plaintext = payload.dump();
 	const auto iv = randombytes(12);
 	std::vector<std::uint8_t> ciphertext(plaintext.size() + 16);
 	std::array<std::uint8_t, 16> tag{};
@@ -109,7 +115,13 @@ Json encrypt_json(const std::vector<std::uint8_t>& key, const Json& payload) {
 	if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1) throw openssl_error("aes_init_failed");
 	if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) != 1) throw openssl_error("aes_iv_failed");
 	if (EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), iv.data()) != 1) throw openssl_error("aes_key_failed");
-	if (EVP_EncryptUpdate(ctx.get(), ciphertext.data(), &len, reinterpret_cast<const unsigned char*>(plaintext.data()), static_cast<int>(plaintext.size())) != 1) throw openssl_error("aes_encrypt_failed");
+	if (!aad.empty() && EVP_EncryptUpdate(ctx.get(), nullptr, &len,
+		reinterpret_cast<const unsigned char*>(aad.data()), static_cast<int>(aad.size())) != 1) {
+		throw openssl_error("aes_aad_failed");
+	}
+	len = 0;
+	if (!plaintext.empty() && EVP_EncryptUpdate(ctx.get(), ciphertext.data(), &len,
+		plaintext.data(), static_cast<int>(plaintext.size())) != 1) throw openssl_error("aes_encrypt_failed");
 	ciphertext_len = len;
 	if (EVP_EncryptFinal_ex(ctx.get(), ciphertext.data() + len, &len) != 1) throw openssl_error("aes_final_failed");
 	ciphertext_len += len;
@@ -125,6 +137,12 @@ Json encrypt_json(const std::vector<std::uint8_t>& key, const Json& payload) {
 }
 
 Json decrypt_json(const std::vector<std::uint8_t>& key, const Json& envelope) {
+	const auto plaintext = decrypt_bytes(key, envelope);
+	return Json::parse(std::string(reinterpret_cast<const char*>(plaintext.data()), plaintext.size()));
+}
+
+std::vector<std::uint8_t> decrypt_bytes(const std::vector<std::uint8_t>& key,
+	const Json& envelope, const std::string& aad) {
 	if (key.size() != 32) throw std::runtime_error("aes_key_must_be_32_bytes");
 	const auto iv = base64_decode(envelope.at("iv").get<std::string>());
 	const auto ciphertext = base64_decode(envelope.at("ciphertext").get<std::string>());
@@ -138,13 +156,19 @@ Json decrypt_json(const std::vector<std::uint8_t>& key, const Json& envelope) {
 	if (EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1) throw openssl_error("aes_init_failed");
 	if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(iv.size()), nullptr) != 1) throw openssl_error("aes_iv_failed");
 	if (EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), iv.data()) != 1) throw openssl_error("aes_key_failed");
-	if (EVP_DecryptUpdate(ctx.get(), plaintext.data(), &len, ciphertext.data(), static_cast<int>(ciphertext.size())) != 1) throw openssl_error("aes_decrypt_failed");
+	if (!aad.empty() && EVP_DecryptUpdate(ctx.get(), nullptr, &len,
+		reinterpret_cast<const unsigned char*>(aad.data()), static_cast<int>(aad.size())) != 1) {
+		throw openssl_error("aes_aad_failed");
+	}
+	len = 0;
+	if (!ciphertext.empty() && EVP_DecryptUpdate(ctx.get(), plaintext.data(), &len,
+		ciphertext.data(), static_cast<int>(ciphertext.size())) != 1) throw openssl_error("aes_decrypt_failed");
 	plaintext_len = len;
 	if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, static_cast<int>(tag.size()), const_cast<std::uint8_t*>(tag.data())) != 1) throw openssl_error("aes_tag_failed");
 	if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + len, &len) != 1) throw std::runtime_error("decrypt_auth_failed");
 	plaintext_len += len;
 	plaintext.resize(plaintext_len);
-	return Json::parse(std::string(reinterpret_cast<const char*>(plaintext.data()), plaintext.size()));
+	return plaintext;
 }
 
 }

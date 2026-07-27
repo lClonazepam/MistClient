@@ -45,12 +45,13 @@ target_link_libraries(mist_server PRIVATE mist_common httplib::httplib)
 
 add_library(mist_client_core
   src/client/client.cpp
+  src/client/file_transfer.cpp
 )
 
 target_link_libraries(mist_client_core PUBLIC mist_common httplib::httplib)
 
 if(WIN32)
-  target_link_libraries(mist_client_core PUBLIC crypt32)
+  target_link_libraries(mist_client_core PUBLIC crypt32 iphlpapi ws2_32)
 endif()
 
 add_executable(mist_client
@@ -111,7 +112,7 @@ else()
 endif()
 
 if(MIST_BUILD_QT_UI)
-  find_package(Qt6 6.5 QUIET COMPONENTS Quick QuickControls2 Concurrent)
+  find_package(Qt6 6.5 QUIET COMPONENTS Quick QuickControls2 QuickDialogs2 Concurrent)
   if(Qt6_FOUND)
     qt_standard_project_setup(REQUIRES 6.5)
     qt_policy(SET QTP0004 NEW)
@@ -141,6 +142,7 @@ if(MIST_BUILD_QT_UI)
         src/client/qt/icons/key.svg
         src/client/qt/icons/languages.svg
         src/client/qt/icons/moon.svg
+        src/client/qt/icons/paperclip.svg
         src/client/qt/icons/send.svg
         src/client/qt/icons/settings.svg
         src/client/qt/icons/shield.svg
@@ -154,6 +156,7 @@ if(MIST_BUILD_QT_UI)
       mist_qrcode
       Qt6::Quick
       Qt6::QuickControls2
+      Qt6::QuickDialogs2
       Qt6::Concurrent
     )
     target_compile_definitions(mist_client_qt PRIVATE MIST_QT_UI=1)
@@ -178,4 +181,8 @@ if(BUILD_TESTING)
 
   add_executable(mist_api_test tests/api_test.cpp)
   target_link_libraries(mist_api_test PRIVATE mist_common httplib::httplib)
+
+  add_executable(mist_file_transfer_test tests/file_transfer_test.cpp)
+  target_link_libraries(mist_file_transfer_test PRIVATE mist_client_core)
+  add_test(NAME mist_file_transfer_test COMMAND mist_file_transfer_test)
 endif()

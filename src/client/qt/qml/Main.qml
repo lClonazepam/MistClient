@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "components"
 
@@ -155,6 +156,10 @@ ApplicationWindow {
                 particles.burst()
                 workspaceParticles.burst()
             }
+        }
+        function onFileTransferPulse() {
+            particles.burst()
+            workspaceParticles.burst()
         }
         function onConnectedChanged() {
             if (mist.connected)
@@ -649,6 +654,39 @@ ApplicationWindow {
                             spacing: 0
                             Rectangle {
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: visible ? 42 : 0
+                                visible: mist.fileTransferStatus.length > 0
+                                color: app.subtleBg
+                                border.width: 0
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 24
+                                    anchors.rightMargin: 24
+                                    spacing: 12
+                                    Image {
+                                        Layout.preferredWidth: 17
+                                        Layout.preferredHeight: 17
+                                        source: Qt.resolvedUrl("../icons/paperclip.svg")
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: mist.fileTransferStatus
+                                        color: app.textSecondary
+                                        font.pixelSize: 12
+                                        elide: Text.ElideRight
+                                    }
+                                    ProgressBar {
+                                        Layout.preferredWidth: 150
+                                        from: 0
+                                        to: 1
+                                        value: mist.fileTransferProgress
+                                        visible: mist.fileTransferring || mist.fileTransferProgress > 0
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
                                 Layout.preferredHeight: 66
                                 color: "transparent"
                                 RowLayout {
@@ -755,6 +793,12 @@ ApplicationWindow {
                                     anchors.rightMargin: 22
                                     spacing: 10
                                     IconButton {
+                                        source: Qt.resolvedUrl("../icons/paperclip.svg")
+                                        tip: mist.chinese ? "提供文件" : "Offer file"
+                                        enabled: mist.connected && mist.keepChat && !mist.fileTransferring
+                                        onClicked: sendFileDialog.open()
+                                    }
+                                    IconButton {
                                         source: Qt.resolvedUrl("../icons/zap.svg")
                                         tip: mist.chinese ? "阅后焚毁" : "Burn after read"
                                         onClicked: app.burnMode = !app.burnMode
@@ -851,6 +895,7 @@ ApplicationWindow {
                                         { title: mist.chinese ? "传输" : "Transport", value: "X25519 + AES-256-GCM", tone: app.accent }
                                     ]
                                     Rectangle {
+                                        required property var modelData
                                         width: activityContent.width
                                         height: 72
                                         color: "transparent"
@@ -1124,6 +1169,96 @@ ApplicationWindow {
                 enabled: totpCode.text.length === 6 && !mist.busy
                 text: mist.chinese ? "验证并绑定" : "Verify and bind"
                 onClicked: mist.confirmTotp(totpCode.text)
+            }
+        }
+    }
+
+    FileDialog {
+        id: sendFileDialog
+        title: mist.chinese ? "选择要提供的文件" : "Choose a file to offer"
+        fileMode: FileDialog.OpenFile
+        onAccepted: mist.offerFile(selectedFile)
+    }
+
+    FolderDialog {
+        id: receiveFolderDialog
+        title: mist.chinese ? "选择保存位置" : "Choose download folder"
+        onAccepted: mist.acceptFile(selectedFolder)
+    }
+
+    Popup {
+        id: fileOfferDialog
+        width: Math.min(470, app.width - 48)
+        height: 300
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        visible: mist.fileOfferVisible
+        closePolicy: Popup.NoAutoClose
+        padding: 0
+        background: Rectangle {
+            radius: 8
+            color: app.panelBg
+            border.width: 1
+            border.color: app.borderColor
+        }
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: mist.reducedMotion ? 0 : 180 }
+                NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: mist.reducedMotion ? 0 : 260; easing.type: Easing.OutBack }
+            }
+        }
+        contentItem: Column {
+            leftPadding: 30
+            rightPadding: 30
+            topPadding: 28
+            spacing: 14
+            Rectangle {
+                width: 44
+                height: 44
+                radius: 22
+                color: app.accent
+                Image {
+                    anchors.centerIn: parent
+                    width: 20
+                    height: 20
+                    source: Qt.resolvedUrl("../icons/paperclip.svg")
+                }
+            }
+            Text {
+                text: mist.chinese ? "收到文件提取邀请" : "File available from peer"
+                color: app.textPrimary
+                font.pixelSize: 20
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width - 60
+                text: mist.fileName
+                color: app.textPrimary
+                font.pixelSize: 14
+                font.weight: Font.Medium
+                elide: Text.ElideMiddle
+            }
+            Text {
+                width: parent.width - 60
+                text: mist.fileSizeText + "  ·  " + (mist.chinese ? "端到端加密 · 完整性校验" : "End-to-end encrypted · Integrity checked")
+                color: app.textSecondary
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 30
+                spacing: 10
+                MistButton {
+                    text: mist.chinese ? "拒绝" : "Decline"
+                    onClicked: mist.declineFile()
+                }
+                MistButton {
+                    primary: true
+                    text: mist.chinese ? "提取文件" : "Download"
+                    onClicked: receiveFolderDialog.open()
+                }
             }
         }
     }

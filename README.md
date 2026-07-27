@@ -41,7 +41,7 @@ This produces `mist_client`, `mist_client_gui` (GTK3), and `mist_server`.
 
 ## Qt Quick desktop client
 
-When Qt 6.5 or newer with Quick, Quick Controls 2, and Concurrent is available,
+When Qt 6.5 or newer with Quick, Quick Controls 2, Quick Dialogs 2, and Concurrent is available,
 CMake also builds `mist_client_qt`. It is the shared Windows and Ubuntu desktop
 interface with light/dark themes, English/Chinese switching, reduced motion,
 particle feedback, animated identity rotation, and ephemeral chat transitions.
@@ -52,6 +52,17 @@ cmake --build out/qt --config Release --target mist_client_qt
 ```
 
 The existing `mist_client_gui` target remains available when Qt is not installed.
+
+## Direct file extraction
+
+The Qt desktop client can offer a file during a persistent encrypted session. The
+receiver sees the file name and size before choosing whether and where to download
+it. File bytes travel directly between reachable peer addresses in encrypted 256 KiB
+chunks. Each chunk is bound to the transfer ID and index with AES-256-GCM, and the
+completed `.part` file is renamed only after its SHA-256 hash is verified.
+
+This release supports LAN, VPN, and otherwise directly reachable IPv4 peers. It does
+not claim automatic cross-NAT traversal; that requires a later ICE/STUN/TURN transport.
 
 ## Run
 
