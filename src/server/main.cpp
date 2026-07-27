@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,18 @@ struct Config {
 	std::string latest_client_version = MIST_SERVER_VERSION;
 	std::string update_url;
 	std::string update_sha256;
+	std::string windows_update_url;
+	std::string windows_update_sha256;
+	std::string windows_update_file;
+	std::string linux_update_url;
+	std::string linux_update_sha256;
+	std::string linux_update_file;
+	std::string android_update_url;
+	std::string android_update_sha256;
+	std::string android_update_file;
+	std::string android_lite_update_url;
+	std::string android_lite_update_sha256;
+	std::string android_lite_update_file;
 };
 
 struct Identity {
@@ -134,14 +147,34 @@ bool version_less(const std::string& left, const std::string& right) {
 
 Json version_policy(const Json& body) {
 	const std::string client_version = body.value("client_version", "0.0.0");
+	const std::string platform = body.value("client_platform", "windows");
+	const std::string flavor = body.value("client_flavor", "full");
+	std::string update_url = config.update_url;
+	std::string update_sha256 = config.update_sha256;
+	if (platform == "windows" && !config.windows_update_url.empty()) {
+		update_url = config.windows_update_url;
+		update_sha256 = config.windows_update_sha256;
+	}
+	else if (platform == "linux" && !config.linux_update_url.empty()) {
+		update_url = config.linux_update_url;
+		update_sha256 = config.linux_update_sha256;
+	}
+	else if (platform == "android" && flavor == "lite" && !config.android_lite_update_url.empty()) {
+		update_url = config.android_lite_update_url;
+		update_sha256 = config.android_lite_update_sha256;
+	}
+	else if (platform == "android" && !config.android_update_url.empty()) {
+		update_url = config.android_update_url;
+		update_sha256 = config.android_update_sha256;
+	}
 	return Json{
 		{"current_version", client_version},
 		{"minimum_version", config.minimum_client_version},
 		{"latest_version", config.latest_client_version},
 		{"update_required", version_less(client_version, config.minimum_client_version)},
 		{"update_available", version_less(client_version, config.latest_client_version)},
-		{"update_url", config.update_url},
-		{"update_sha256", config.update_sha256}
+		{"update_url", update_url},
+		{"update_sha256", update_sha256}
 	};
 }
 
@@ -669,6 +702,29 @@ void parse_args(int argc, char** argv) {
 	if (const char* value = std::getenv("MIST_LATEST_CLIENT_VERSION")) config.latest_client_version = value;
 	if (const char* value = std::getenv("MIST_UPDATE_URL")) config.update_url = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256")) config.update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL_WINDOWS")) config.windows_update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256_WINDOWS")) config.windows_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_FILE_WINDOWS")) config.windows_update_file = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL_LINUX")) config.linux_update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256_LINUX")) config.linux_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_FILE_LINUX")) config.linux_update_file = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL_ANDROID")) config.android_update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256_ANDROID")) config.android_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_FILE_ANDROID")) config.android_update_file = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL_ANDROID_LITE")) config.android_lite_update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256_ANDROID_LITE")) config.android_lite_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_FILE_ANDROID_LITE")) config.android_lite_update_file = value;
+}
+
+void update_download(httplib::Server& server, const std::string& route,
+	const std::string& path, const std::string& content_type) {
+	server.Get(route, [path, content_type](const httplib::Request&, httplib::Response& res) {
+		if (path.empty() || !std::filesystem::is_regular_file(path)) {
+			respond(res, 404, error_json("update_not_found"));
+			return;
+		}
+		res.set_file_content(path, content_type);
+	});
 }
 
 }
@@ -690,6 +746,14 @@ int main(int argc, char** argv) {
 
 		post(server, "/identity/refresh", refresh_identity);
 		post(server, "/version/check", version_policy);
+		update_download(server, "/updates/windows", config.windows_update_file,
+			"application/vnd.microsoft.portable-executable");
+		update_download(server, "/updates/linux", config.linux_update_file,
+			"application/vnd.debian.binary-package");
+		update_download(server, "/updates/android", config.android_update_file,
+			"application/vnd.android.package-archive");
+		update_download(server, "/updates/android-lite", config.android_lite_update_file,
+			"application/vnd.android.package-archive");
 		post(server, "/key/generate", generate_key);
 		post(server, "/key/redeem", redeem_key);
 		post(server, "/session/create", create_session);

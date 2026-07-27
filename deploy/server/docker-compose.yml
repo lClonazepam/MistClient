@@ -22,10 +22,18 @@ services:
       MIST_LATEST_CLIENT_VERSION: "0.5.0"
       MIST_UPDATE_URL: "${MIST_UPDATE_URL:-}"
       MIST_UPDATE_SHA256: "${MIST_UPDATE_SHA256:-}"
+      MIST_UPDATE_URL_WINDOWS: "${MIST_UPDATE_URL_WINDOWS:-http://93.127.141.226:10054/updates/windows}"
+      MIST_UPDATE_SHA256_WINDOWS: "${MIST_UPDATE_SHA256_WINDOWS:-}"
+      MIST_UPDATE_FILE_WINDOWS: "/app/updates/MIST-Desktop-0.5.0-Setup-x64.exe"
+      MIST_UPDATE_URL_LINUX: "${MIST_UPDATE_URL_LINUX:-http://93.127.141.226:10054/updates/linux}"
+      MIST_UPDATE_SHA256_LINUX: "${MIST_UPDATE_SHA256_LINUX:-}"
+      MIST_UPDATE_FILE_LINUX: "/app/updates/mist-desktop_0.5.0_amd64.deb"
     ports:
       - "18080:18080/tcp"
     tmpfs:
       - /tmp:size=32m,noexec,nosuid,nodev
+    volumes:
+      - /opt/mist-updates:/app/updates:ro
     networks:
       - mist_runtime
     logging:

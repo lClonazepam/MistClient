@@ -59,6 +59,10 @@ if(WIN32)
   target_link_libraries(mist_client_core PUBLIC crypt32 iphlpapi ws2_32)
 endif()
 
+if(MIST_LITE_DEFAULT)
+  target_compile_definitions(mist_client_core PUBLIC MIST_LITE_DEFAULT_BUILD=1)
+endif()
+
 add_executable(mist_client
   src/client/main.cpp
 )
