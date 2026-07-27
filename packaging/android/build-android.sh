@@ -2,6 +2,7 @@
 set -euo pipefail
 
 qt_android_root="${QT_ANDROID_ROOT:?QT_ANDROID_ROOT is required}"
+qt_host_path="${QT_HOST_PATH:?QT_HOST_PATH is required}"
 android_sdk_root="${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT is required}"
 android_ndk_root="${ANDROID_NDK_ROOT:?ANDROID_NDK_ROOT is required}"
 openssl_root="${OPENSSL_ROOT_DIR:?OPENSSL_ROOT_DIR is required}"
@@ -35,6 +36,7 @@ fi
 
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$qt_android_root/lib/cmake/Qt6/qt.toolchain.cmake" \
+  -DQT_HOST_PATH="$qt_host_path" \
   -DANDROID_SDK_ROOT="$android_sdk_root" \
   -DANDROID_NDK="$android_ndk_root" \
   -DOPENSSL_ROOT_DIR="$openssl_root" \

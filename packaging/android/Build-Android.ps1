@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$QtAndroidRoot,
+    [Parameter(Mandatory = $true)][string]$QtHostPath,
     [Parameter(Mandatory = $true)][string]$AndroidSdkRoot,
     [Parameter(Mandatory = $true)][string]$AndroidNdkRoot,
     [Parameter(Mandatory = $true)][string]$OpenSslRoot,
@@ -29,6 +30,7 @@ if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recu
 try {
     cmake -S $repoRoot -B $buildDir -G Ninja `
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
+        "-DQT_HOST_PATH=$QtHostPath" `
         "-DANDROID_SDK_ROOT=$AndroidSdkRoot" `
         "-DANDROID_NDK=$AndroidNdkRoot" `
         "-DOPENSSL_ROOT_DIR=$OpenSslRoot" `
