@@ -687,7 +687,7 @@ void MistViewModel::refreshIdentity() {
 	live_id_ = QString::fromStdString(identity.temp_id);
 	identity_expires_at_ = identity.expires_at;
 	tick();
-	emit identityChanged();
+	if (previous != live_id_) emit identityChanged();
 	if (previous.isEmpty() != live_id_.isEmpty()) emit onlineChanged();
 }
 
@@ -708,7 +708,7 @@ void MistViewModel::tick() {
 	if (next_seconds != identity_seconds_ || std::abs(next_progress - identity_progress_) > 0.001) {
 		identity_seconds_ = next_seconds;
 		identity_progress_ = next_progress;
-		emit identityChanged();
+		emit identityTimingChanged();
 	}
 }
 
