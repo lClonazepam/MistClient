@@ -174,6 +174,22 @@ if(MIST_BUILD_QT_UI)
       target_compile_definitions(mist_client_qt PRIVATE UNICODE _UNICODE)
       target_compile_options(mist_client_qt PRIVATE /utf-8)
     endif()
+	if(ANDROID)
+	  if(MIST_LITE_DEFAULT)
+		set(_mist_android_package "io.mist.client.lite")
+	  else()
+		set(_mist_android_package "io.mist.client")
+	  endif()
+	  set_target_properties(mist_client_qt PROPERTIES
+		QT_ANDROID_PACKAGE_NAME "${_mist_android_package}"
+		QT_ANDROID_APP_NAME "MIST"
+		QT_ANDROID_VERSION_NAME "${MIST_VERSION}"
+		QT_ANDROID_VERSION_CODE 5
+		QT_ANDROID_MIN_SDK_VERSION 26
+		QT_ANDROID_TARGET_SDK_VERSION 35
+		QT_ANDROID_PERMISSIONS "android.permission.INTERNET"
+	  )
+	endif()
 
   else()
     message(STATUS "Qt 6.5+ Quick/QuickControls2/Concurrent not found; mist_client_qt will be skipped")

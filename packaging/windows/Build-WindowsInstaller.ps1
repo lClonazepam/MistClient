@@ -1,7 +1,7 @@
 param(
     [string]$OutputDir = "E:\Mistrelease",
     [string]$VcpkgRoot = "D:\vcpkg",
-    [string]$Version = "0.4.0",
+    [string]$Version = "0.5.0",
     [switch]$KeepWorkFiles
 )
 
@@ -52,6 +52,7 @@ try {
     $builtExe = Join-Path $buildDir "Release\mist_client_qt.exe"
     if (-not (Test-Path -LiteralPath $builtExe)) { throw "Built client was not found: $builtExe" }
     Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stageDir "MIST.exe")
+	Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stageDir "MIST-Lite.exe")
     Copy-Item -Path (Join-Path $buildDir "Release\*.dll") -Destination $stageDir
 
     & $deployQt --release --verbose 0 --qmldir (Join-Path $repoRoot "src\client\qt\qml") `
