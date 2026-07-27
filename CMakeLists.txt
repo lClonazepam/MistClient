@@ -160,6 +160,11 @@ if(MIST_BUILD_QT_UI)
         src/client/qt/icons/zap.svg
     )
 
+    qt_add_resources(mist_client_qt mist_branding
+      PREFIX "/"
+      FILES src/client/mist.png
+    )
+
     target_link_libraries(mist_client_qt PRIVATE
       mist_client_core
       mist_qrcode
@@ -181,12 +186,15 @@ if(MIST_BUILD_QT_UI)
 	if(ANDROID)
 	  if(MIST_LITE_DEFAULT)
 		set(_mist_android_package "io.mist.client.lite")
+		set(_mist_android_name "MIST Lite")
 	  else()
 		set(_mist_android_package "io.mist.client")
+		set(_mist_android_name "MIST")
 	  endif()
 	  set_target_properties(mist_client_qt PROPERTIES
 		QT_ANDROID_PACKAGE_NAME "${_mist_android_package}"
-		QT_ANDROID_APP_NAME "MIST"
+		QT_ANDROID_APP_NAME "${_mist_android_name}"
+		QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packaging/android/package"
 		QT_ANDROID_VERSION_NAME "${MIST_VERSION}"
 		QT_ANDROID_VERSION_CODE 5
 		QT_ANDROID_MIN_SDK_VERSION 26

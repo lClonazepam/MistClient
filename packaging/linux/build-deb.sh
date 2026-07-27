@@ -16,7 +16,8 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$output_dir" "$package_root/DEBIAN" "$package_root/usr/bin" \
-  "$package_root/usr/share/applications" "$package_root/usr/share/pixmaps"
+  "$package_root/usr/share/applications" \
+  "$package_root/usr/share/icons/hicolor/256x256/apps"
 
 cmake_args=(
   -S "$repo_root"
@@ -46,7 +47,8 @@ cmake --build "$build_dir" --target mist_client_qt --parallel
 
 install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-desktop"
 install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-lite"
-install -m 0644 "$repo_root/src/client/mist.ico" "$package_root/usr/share/pixmaps/mist.ico"
+install -m 0644 "$repo_root/src/client/mist.png" \
+  "$package_root/usr/share/icons/hicolor/256x256/apps/mist.png"
 
 printf '%s\n' \
   'Package: mist-desktop' \

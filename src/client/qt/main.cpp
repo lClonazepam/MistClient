@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QMutex>
@@ -71,6 +72,7 @@ private:
 
 int main(int argc, char* argv[]) {
 	QGuiApplication app(argc, argv);
+	QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/src/client/mist.png")));
 	QCoreApplication::setOrganizationName("MIST");
 	QCoreApplication::setApplicationName("MIST Desktop");
 	QQuickStyle::setStyle("Basic");
