@@ -56,5 +56,5 @@ printf '%s\n' \
   > "$package_root/usr/share/applications/mist-lite.desktop"
 
 dpkg-deb --root-owner-group --build "$package_root" "$output_dir/$deb_name"
-sha256sum "$output_dir/$deb_name" > "$output_dir/$deb_name.sha256"
+(cd "$output_dir" && sha256sum "$deb_name" > "$deb_name.sha256")
 printf 'DEB: %s\n' "$output_dir/$deb_name"

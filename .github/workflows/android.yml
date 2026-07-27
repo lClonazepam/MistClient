@@ -1,0 +1,65 @@
+name: Android packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/mist-platform
+    paths:
+      - CMakeLists.txt
+      - include/**
+      - src/**
+      - packaging/android/**
+      - .github/workflows/android.yml
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        flavor: [full, lite]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Qt and Android NDK
+        run: |
+          python -m pip install aqtinstall
+          aqt install-qt linux android 6.10.2 android_arm64_v8a -O "$RUNNER_TEMP/Qt"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      - name: Build OpenSSL for Android
+        run: |
+          curl -fsSLO https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz
+          tar -xzf openssl-3.5.5.tar.gz
+          cd openssl-3.5.5
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          ./Configure android-arm64 -D__ANDROID_API__=26 no-shared --prefix="$RUNNER_TEMP/openssl-android"
+          make -j2
+          make install_sw
+
+      - name: Build ${{ matrix.flavor }} APK
+        env:
+          QT_ANDROID_ROOT: ${{ runner.temp }}/Qt/6.10.2/android_arm64_v8a
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          OPENSSL_ROOT_DIR: ${{ runner.temp }}/openssl-android
+          MIST_VERSION: 0.5.0
+        run: bash packaging/android/build-android.sh "${{ matrix.flavor }}" "$RUNNER_TEMP/release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIST-Android-${{ matrix.flavor }}-0.5.0
+          path: |
+            ${{ runner.temp }}/release/*.apk
+            ${{ runner.temp }}/release/*.sha256

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+qt_android_root="${QT_ANDROID_ROOT:?QT_ANDROID_ROOT is required}"
+android_sdk_root="${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT is required}"
+android_ndk_root="${ANDROID_NDK_ROOT:?ANDROID_NDK_ROOT is required}"
+openssl_root="${OPENSSL_ROOT_DIR:?OPENSSL_ROOT_DIR is required}"
+version="${MIST_VERSION:-0.5.0}"
+flavor="${1:-full}"
+output_dir="${2:-$PWD/release}"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+build_dir="$output_dir/.mist-android-$flavor"
+lite=OFF
+label=Full
+
+if [[ "$flavor" == "lite" ]]; then
+  lite=ON
+  label=Lite
+fi
+
+cleanup() {
+  rm -rf "$build_dir"
+}
+trap cleanup EXIT
+
+mkdir -p "$output_dir"
+cmake -S "$repo_root" -B "$build_dir" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$qt_android_root/lib/cmake/Qt6/qt.toolchain.cmake" \
+  -DANDROID_SDK_ROOT="$android_sdk_root" \
+  -DANDROID_NDK="$android_ndk_root" \
+  -DOPENSSL_ROOT_DIR="$openssl_root" \
+  -DMIST_VERSION="$version" \
+  -DMIST_LITE_DEFAULT="$lite" \
+  -DMIST_BUILD_QT_UI=ON \
+  -DBUILD_TESTING=OFF
+cmake --build "$build_dir" --target mist_client_qt_make_apk --parallel
+
+apk="$(find "$build_dir" -type f -name '*.apk' ! -name '*unaligned*' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+if [[ -z "$apk" ]]; then
+  printf 'Android APK was not produced\n' >&2
+  exit 1
+fi
+
+destination="$output_dir/MIST-Android-$label-$version.apk"
+cp "$apk" "$destination"
+(cd "$output_dir" && sha256sum "$(basename "$destination")" > "$(basename "$destination").sha256")
+printf 'APK: %s\n' "$destination"
