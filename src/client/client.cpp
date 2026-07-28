@@ -22,7 +22,7 @@ namespace mist {
 namespace {
 
 #ifndef MIST_CLIENT_VERSION
-#define MIST_CLIENT_VERSION "0.5.0"
+#define MIST_CLIENT_VERSION "0.6.0"
 #endif
 
 const char* client_platform() {
@@ -43,26 +43,16 @@ const char* client_flavor() {
 #endif
 }
 
-std::filesystem::path client_id_path() {
+std::filesystem::path client_auth_path() {
 	const char* home = std::getenv("USERPROFILE");
 	if (!home) home = std::getenv("HOME");
-	return std::filesystem::path(home ? home : ".") / ".mist_client_id";
+	return std::filesystem::path(home ? home : ".") / ".mist_client_auth";
 }
 
 std::filesystem::path totp_binding_path() {
 	const char* home = std::getenv("USERPROFILE");
 	if (!home) home = std::getenv("HOME");
 	return std::filesystem::path(home ? home : ".") / ".mist_totp_binding";
-}
-
-std::string load_or_create_client_id() {
-	std::ifstream input(client_id_path());
-	std::string value;
-	if (input >> value) return value;
-	value = randombase64url(24);
-	std::ofstream output(client_id_path());
-	output << value << '\n';
-	return value;
 }
 
 std::int64_t systemtimems() {
@@ -75,11 +65,11 @@ std::int64_t systemtimeseconds() {
 		std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::string protect_binding(const std::string& value) {
+std::string protect_secret(const std::string& value) {
 #ifdef _WIN32
 	DATA_BLOB input{static_cast<DWORD>(value.size()), reinterpret_cast<BYTE*>(const_cast<char*>(value.data()))};
 	DATA_BLOB output{};
-	if (!CryptProtectData(&input, L"MIST TOTP binding", nullptr, nullptr, nullptr,
+	if (!CryptProtectData(&input, L"MIST local secret", nullptr, nullptr, nullptr,
 		CRYPTPROTECT_UI_FORBIDDEN, &output)) {
 		throw std::runtime_error("totp_binding_protect_failed");
 	}
@@ -91,7 +81,7 @@ std::string protect_binding(const std::string& value) {
 #endif
 }
 
-std::string unprotect_binding(const std::string& value) {
+std::string unprotect_secret(const std::string& value) {
 #ifdef _WIN32
 	const auto bytes = base64_decode(value);
 	DATA_BLOB input{static_cast<DWORD>(bytes.size()), const_cast<BYTE*>(bytes.data())};
@@ -108,12 +98,51 @@ std::string unprotect_binding(const std::string& value) {
 #endif
 }
 
+std::string load_or_create_client_auth() {
+	const auto path = client_auth_path();
+	if (std::filesystem::exists(path)) {
+		try {
+			std::ifstream input(path, std::ios::binary);
+			const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			const std::string token = unprotect_secret(stored);
+			if (base64_decode(token).size() != 32) throw std::runtime_error("client_auth_invalid");
+			return token;
+		}
+		catch (...) {
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
+	}
+	const std::string token = randombase64url(32);
+	const auto temporary = path.string() + ".tmp";
+	{
+		std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+		if (!output) throw std::runtime_error("client_auth_write_failed");
+		output << protect_secret(token);
+		if (!output.good()) throw std::runtime_error("client_auth_write_failed");
+	}
+	std::error_code error;
+	std::filesystem::rename(temporary, path, error);
+	if (error) {
+		std::filesystem::remove(path, error);
+		std::filesystem::rename(temporary, path, error);
+		if (error) throw std::runtime_error("client_auth_write_failed");
+	}
+#ifndef _WIN32
+	chmod(path.string().c_str(), S_IRUSR | S_IWUSR);
+#endif
+	return token;
+}
+
+std::string client_id_from_auth(const std::string& token) {
+	return "m_" + sha256hex(token);
+}
+
 void save_totp_binding(const TotpBinding& binding) {
 	const Json data{{"prefix", binding.prefix}, {"secret", binding.secret_base32}, {"confirmed", binding.confirmed}};
 	const auto path = totp_binding_path();
 	const auto temp_path = path.string() + ".tmp";
-	// Protect first so a DPAPI failure cannot truncate the real binding file.
-	const std::string protected_value = protect_binding(data.dump());
+	const std::string protected_value = protect_secret(data.dump());
 	{
 		std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
 		if (!output) throw std::runtime_error("totp_binding_write_failed");
@@ -139,7 +168,7 @@ TotpBinding load_or_create_totp_binding() {
 			std::ifstream input(path, std::ios::binary);
 			const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 			if (stored.empty()) throw std::runtime_error("totp_binding_empty");
-			const Json data = Json::parse(unprotect_binding(stored));
+			const Json data = Json::parse(unprotect_secret(stored));
 			TotpBinding binding{
 				data.at("prefix").get<std::string>(),
 				data.at("secret").get<std::string>(),
@@ -151,7 +180,6 @@ TotpBinding load_or_create_totp_binding() {
 			return binding;
 		}
 		catch (...) {
-			// Corrupted/empty files (e.g. previous DPAPI failure mid-write) are recreated.
 			std::error_code error;
 			std::filesystem::remove(path, error);
 		}
@@ -165,7 +193,8 @@ TotpBinding load_or_create_totp_binding() {
 
 Client::Client(std::string server, EventHandler on_event, ErrorHandler on_error)
 	: server_(std::move(server)),
-		client_id_(load_or_create_client_id()),
+		auth_token_(load_or_create_client_auth()),
+		client_id_(client_id_from_auth(auth_token_)),
 		keypair_(createx25519keypair()),
 		totp_binding_(load_or_create_totp_binding()),
 		on_event_(std::move(on_event)),
@@ -194,8 +223,10 @@ Json Client::post_json(const std::string& path, const Json& body) {
 	http.set_connection_timeout(5, 0);
 	http.set_read_timeout(10, 0);
 	http.set_write_timeout(10, 0);
-	const auto response = http.Post(path, body.dump(), "application/json");
+	const auto response = http.Post(path,
+		httplib::Headers{{"Authorization", "Bearer " + auth_token_}}, body.dump(), "application/json");
 	if (!response) throw std::runtime_error("request_failed:" + path);
+	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
 	Json parsed = Json::parse(response->body.empty() ? "{}" : response->body);
 	if (response->status < 200 || response->status >= 300) {
 		throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response->status)));
@@ -320,7 +351,6 @@ Json Client::answer_session(const std::string& session_id, bool accept) {
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		pending_offers_.erase(session_id);
-		// Activate immediately on accept so inbound messages are not dropped while waiting for poll.
 		if (accept && result.value("status", "") == "active") {
 			const Json peer_key = result.contains("public_key") ? result["public_key"] : offer.value("public_key", Json::object());
 			const std::string peer_temp = result.value("peer_temp_id", offer.value("from_temp_id", ""));
@@ -370,7 +400,6 @@ Json Client::send_message(const std::string& session_id, const std::string& text
 		{"session_id", session_id},
 		{"envelope", encrypt_json(session.aes_key, payload)}
 	});
-	// One-shot default: after the first successful send, tear down the session.
 	if (!session.keep_alive) {
 		try {
 			close_session(session_id, "one_shot_complete");
@@ -446,7 +475,6 @@ Json Client::close_session(const std::string& session_id, const std::string& rea
 		});
 	}
 	catch (...) {
-		// Still clear local state if the server session is already gone.
 	}
 	clear_local_session(session_id);
 	return result;

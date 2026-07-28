@@ -82,6 +82,12 @@ int main(int argc, char* argv[]) {
 			token_rejected = true;
 		}
 		require(token_rejected, "invalid_token_not_rejected");
+		auto loopback = offer;
+		loopback["endpoints"] = mist::Json::array({"http://127.0.0.1:1"});
+		bool loopback_rejected = false;
+		try { mist::validate_file_offer(loopback); }
+		catch (...) { loopback_rejected = true; }
+		require(loopback_rejected, "loopback_endpoint_not_rejected");
 
 		auto invalid_hash = offer;
 		invalid_hash["sha256"] = std::string(64, '0');

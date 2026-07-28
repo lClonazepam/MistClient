@@ -46,7 +46,6 @@ public:
 	void rotate_identity();
 	Json generate_key();
 	Json redeem_key(const std::string& key);
-	// Default is one-shot session: one ciphertext then auto-close unless keep_alive is true.
 	Json request_session(const std::string& target_temp_id, bool keep_alive = false,
 		int ttl_ms = 600000, int max_messages = 0);
 	Json answer_session(const std::string& session_id, bool accept);
@@ -80,6 +79,7 @@ private:
 
 	mutable std::mutex mutex_;
 	std::string server_;
+	std::string auth_token_;
 	std::string client_id_;
 	KeyPair keypair_;
 	TotpBinding totp_binding_;

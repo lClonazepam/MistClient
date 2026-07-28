@@ -46,6 +46,20 @@ int main() {
 		const auto empty_envelope = mist::encrypt_bytes(alice_key, empty, "empty");
 		require(mist::decrypt_bytes(bob_key, empty_envelope, "empty").empty(),
 			"aes_gcm_empty_binary_roundtrip_failed");
+		bool malformed_envelope_rejected = false;
+		try {
+			auto malformed = envelope;
+			malformed["iv"] = "AA==";
+			static_cast<void>(mist::decrypt_json(bob_key, malformed));
+		}
+		catch (...) {
+			malformed_envelope_rejected = true;
+		}
+		require(malformed_envelope_rejected, "malformed_envelope_accepted");
+		bool short_peer_rejected = false;
+		try { static_cast<void>(mist::derive_aes_key(alice.private_key.get(), "AQ")); }
+		catch (...) { short_peer_rejected = true; }
+		require(short_peer_rejected, "short_peer_key_accepted");
 
 		mist::Json tampered = envelope;
 		std::string ciphertext = tampered["ciphertext"].get<std::string>();

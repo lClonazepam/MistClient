@@ -28,6 +28,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build /src/build/mist_server /app/mist_server
+COPY --from=build /src/LICENSE /usr/share/doc/mist/LICENSE
 
 USER mist
 EXPOSE 18080

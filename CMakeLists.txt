@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Mist LANGUAGES CXX)
 
-set(MIST_VERSION "0.5.0" CACHE STRING "MIST client and server version")
+set(MIST_VERSION "0.6.0" CACHE STRING "MIST client and server version")
 
 include(CTest)
 
@@ -160,6 +160,11 @@ if(MIST_BUILD_QT_UI)
         src/client/qt/icons/zap.svg
     )
 
+    qt_add_resources(mist_client_qt mist_branding
+      PREFIX "/"
+      FILES src/client/mist.png LICENSE
+    )
+
     target_link_libraries(mist_client_qt PRIVATE
       mist_client_core
       mist_qrcode
@@ -178,6 +183,25 @@ if(MIST_BUILD_QT_UI)
       target_compile_definitions(mist_client_qt PRIVATE UNICODE _UNICODE)
       target_compile_options(mist_client_qt PRIVATE /utf-8)
     endif()
+	if(ANDROID)
+	  if(MIST_LITE_DEFAULT)
+		set(_mist_android_package "io.mist.client.lite")
+		set(_mist_android_name "MIST Lite")
+	  else()
+		set(_mist_android_package "io.mist.client")
+		set(_mist_android_name "MIST")
+	  endif()
+	  set_target_properties(mist_client_qt PROPERTIES
+		QT_ANDROID_PACKAGE_NAME "${_mist_android_package}"
+		QT_ANDROID_APP_NAME "${_mist_android_name}"
+		QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packaging/android/package"
+		QT_ANDROID_VERSION_NAME "${MIST_VERSION}"
+		QT_ANDROID_VERSION_CODE 6
+		QT_ANDROID_MIN_SDK_VERSION 26
+		QT_ANDROID_TARGET_SDK_VERSION 35
+		QT_ANDROID_PERMISSIONS "android.permission.INTERNET"
+	  )
+	endif()
 
   else()
     message(STATUS "Qt 6.5+ Quick/QuickControls2/Concurrent not found; mist_client_qt will be skipped")

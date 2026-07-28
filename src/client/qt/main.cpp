@@ -3,10 +3,14 @@
 #include <QGuiApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QQuickImageProvider>
 #include <QQuickStyle>
+#include <QTextStream>
 #include <QTimer>
 
 #include <qrcodegen.hpp>
@@ -17,16 +21,15 @@
 
 namespace {
 
-void installDiagnosticLog() {
-	const char* path = std::getenv("MIST_DIAGNOSTIC_LOG");
-	if (!path || !*path) return;
-	static QFile log(QString::fromUtf8(path));
-	if (!log.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) return;
-	qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message) {
-		log.write(message.toUtf8());
-		log.write("\n");
-		log.flush();
-	});
+QFile* diagnostic_output = nullptr;
+QMutex diagnostic_mutex;
+
+void diagnosticMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+	QMutexLocker lock(&diagnostic_mutex);
+	if (!diagnostic_output) return;
+	QTextStream stream(diagnostic_output);
+	stream << qFormatLogMessage(type, context, message) << '\n';
+	stream.flush();
 }
 
 class QrImageProvider final : public QQuickImageProvider {
@@ -68,13 +71,13 @@ private:
 }
 
 int main(int argc, char* argv[]) {
-	installDiagnosticLog();
 	QGuiApplication app(argc, argv);
+	QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/src/client/mist.png")));
 	QCoreApplication::setOrganizationName("MIST");
 	QCoreApplication::setApplicationName("MIST Desktop");
 	QQuickStyle::setStyle("Basic");
 
-	QString server = QStringLiteral("http://93.127.141.226:10054");
+	QString server = QStringLiteral("https://pct.monster/mist-api");
 	bool lite = QFileInfo(QCoreApplication::applicationFilePath()).baseName().contains(
 		QStringLiteral("lite"), Qt::CaseInsensitive);
 #ifdef MIST_LITE_DEFAULT_BUILD
@@ -88,6 +91,16 @@ int main(int argc, char* argv[]) {
 			server = QString::fromUtf8(argv[++i]);
 		}
 		else if (QString::fromUtf8(argv[i]) == QStringLiteral("--lite")) lite = true;
+	}
+
+	QFile diagnostic_file;
+	const QString diagnostic_log = qEnvironmentVariable("MIST_DIAGNOSTIC_LOG");
+	if (!diagnostic_log.isEmpty()) {
+		diagnostic_file.setFileName(diagnostic_log);
+		if (diagnostic_file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+			diagnostic_output = &diagnostic_file;
+			qInstallMessageHandler(diagnosticMessageHandler);
+		}
 	}
 
 	MistViewModel view_model(server);
@@ -107,5 +120,8 @@ int main(int argc, char* argv[]) {
 	if (const char* exit_ms = std::getenv("MIST_TEST_EXIT_MS")) {
 		QTimer::singleShot(std::max(1, std::atoi(exit_ms)), &app, &QCoreApplication::quit);
 	}
-	return app.exec();
+	const int result = app.exec();
+	qInstallMessageHandler(nullptr);
+	diagnostic_output = nullptr;
+	return result;
 }

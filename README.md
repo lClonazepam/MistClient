@@ -1,5 +1,7 @@
 # Mist C++ MVP
 
+MIST is licensed under the GNU Affero General Public License, version 3. See `LICENSE`.
+
 Mist is a short-lived identity and encrypted relay MVP.
 
 The server is a C++ process designed to run inside Docker. It keeps only in-memory TTL state: current temporary IDs, one-time keys, pending offers, active sessions, and short inbox queues.
@@ -17,6 +19,8 @@ Before going online, the client creates a standard TOTP binding for Ente Auth, G
 - Live ID format: `MIST-<prefix>-<current-code>`
 
 The TOTP secret stays on the client. Windows protects it with DPAPI; Linux stores it in a user-only `0600` file. The server receives only the current live ID and never receives the TOTP secret. Replacing the binding revokes the old route and creates a new prefix and secret.
+
+Each installation also keeps a random device credential in the same protected location. Stateful API calls bind the credential to the client ID and production traffic uses `https://pct.monster/mist-api`.
 
 ## Build
 
@@ -53,6 +57,19 @@ cmake --build out/qt --config Release --target mist_client_qt
 
 The existing `mist_client_gui` target remains available when Qt is not installed.
 
+### Windows installer
+
+The packaging script builds the Qt client, deploys its platform and QML runtime,
+verifies the standalone application with development paths removed, and creates
+an Inno Setup installer plus SHA-256 checksum. Intermediate files are removed
+after a successful or failed run.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/windows/Build-WindowsInstaller.ps1
+```
+
+The default release destination is `E:\Mistrelease`.
+
 ## Direct file extraction
 
 The Qt desktop client can offer a file during a persistent encrypted session. The
@@ -72,7 +89,9 @@ not claim automatic cross-NAT traversal; that requires a later ICE/STUN/TURN tra
 ./mist_client_gui
 ```
 
-GUI defaults to `http://93.127.141.226:10054`. Set `MIST_SERVER_URL` to override it.
+GUI defaults to `https://pct.monster/mist-api`. Set `MIST_SERVER_URL` to override it.
+
+Mandatory updates use HTTPS, a size-limited download, SHA-256, and an Ed25519 release signature.
 
 Useful client commands:
 
@@ -107,7 +126,7 @@ Prebuilt Linux binaries can be placed in `~/mist_release`:
 
 ```bash
 ~/mist_release/mist_client_gui
-~/mist_release/mist_client --server http://93.127.141.226:10054
+~/mist_release/mist_client --server https://pct.monster/mist-api
 ```
 
 Requires system packages such as `libgtk-3-0` and OpenSSL 3.
