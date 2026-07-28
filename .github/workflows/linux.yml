@@ -25,7 +25,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake libegl-dev libgl-dev libssl-dev ninja-build pkg-config
+          sudo apt-get install -y --no-install-recommends build-essential cmake libegl-dev libgl-dev libssl-dev ninja-build patchelf pkg-config
           python -m pip install aqtinstall
           aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O "$RUNNER_TEMP/Qt"
 
@@ -33,6 +33,19 @@ jobs:
         env:
           CMAKE_PREFIX_PATH: ${{ runner.temp }}/Qt/6.10.2/gcc_64
         run: bash packaging/linux/build-deb.sh 0.6.1 "$RUNNER_TEMP/release"
+
+      - name: Verify packaged runtimes
+        run: |
+          root="$RUNNER_TEMP/deb-root"
+          dpkg-deb -x "$RUNNER_TEMP/release/mist-desktop_0.6.1_amd64.deb" "$root"
+          for app in mist-desktop mist-lite; do
+            set +e
+            QT_QPA_PLATFORM=offscreen MIST_SERVER_URL=http://127.0.0.1:9 \
+              timeout 8 "$root/opt/mist/bin/$app"
+            result=$?
+            set -e
+            test "$result" -eq 124
+          done
 
       - uses: actions/upload-artifact@v4
         with:

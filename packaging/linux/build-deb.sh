@@ -9,13 +9,20 @@ build_dir="$work_root/build"
 package_root="$work_root/package"
 arch="$(dpkg --print-architecture)"
 deb_name="mist-desktop_${version}_${arch}.deb"
+qt_root="${MIST_QT_ROOT:-${CMAKE_PREFIX_PATH%%:*}}"
 
 cleanup() {
   rm -rf "$work_root"
 }
 trap cleanup EXIT
 
+if [[ -z "$qt_root" || ! -x "$qt_root/bin/qtpaths" ]]; then
+  printf 'Qt runtime root is unavailable: %s\n' "$qt_root" >&2
+  exit 1
+fi
+
 mkdir -p "$output_dir" "$package_root/DEBIAN" "$package_root/usr/bin" \
+  "$package_root/opt/mist/bin" "$package_root/opt/mist/lib" \
   "$package_root/usr/share/applications" \
   "$package_root/usr/share/doc/mist-desktop" \
   "$package_root/usr/share/icons/hicolor/256x256/apps"
@@ -46,8 +53,18 @@ fi
 cmake "${cmake_args[@]}"
 cmake --build "$build_dir" --target mist_client_qt --parallel
 
-install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-desktop"
-install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-lite"
+install -m 0755 "$build_dir/mist_client_qt" "$package_root/opt/mist/bin/mist-desktop"
+install -m 0755 "$build_dir/mist_client_qt" "$package_root/opt/mist/bin/mist-lite"
+patchelf --set-rpath '$ORIGIN/../lib' "$package_root/opt/mist/bin/mist-desktop"
+patchelf --set-rpath '$ORIGIN/../lib' "$package_root/opt/mist/bin/mist-lite"
+cp -a "$qt_root/lib/"libQt6*.so.6* "$package_root/opt/mist/lib/"
+cp -a "$qt_root/plugins" "$package_root/opt/mist/"
+cp -a "$qt_root/qml" "$package_root/opt/mist/"
+if [[ -d "$qt_root/translations" ]]; then cp -a "$qt_root/translations" "$package_root/opt/mist/"; fi
+printf '%s\n' '[Paths]' 'Prefix=..' 'Plugins=plugins' 'Qml2Imports=qml' 'Translations=translations' \
+  > "$package_root/opt/mist/bin/qt.conf"
+ln -s /opt/mist/bin/mist-desktop "$package_root/usr/bin/mist-desktop"
+ln -s /opt/mist/bin/mist-lite "$package_root/usr/bin/mist-lite"
 install -m 0644 "$repo_root/src/client/mist.png" \
   "$package_root/usr/share/icons/hicolor/256x256/apps/mist.png"
 install -m 0644 "$repo_root/LICENSE" "$package_root/usr/share/doc/mist-desktop/LICENSE"
@@ -59,7 +76,7 @@ printf '%s\n' \
   'Priority: optional' \
   "Architecture: $arch" \
   'Maintainer: MIST' \
-  'Depends: libssl3, libqt6core6, libqt6gui6, libqt6network6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts' \
+  'Depends: libdbus-1-3, libegl1, libfontconfig1, libgl1, libssl3, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-shape0, libxcb-xinerama0, libxcb-xkb1' \
   'Description: MIST end-to-end encrypted temporary communication client' \
   > "$package_root/DEBIAN/control"
 
