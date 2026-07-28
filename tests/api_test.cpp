@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <httplib.h>
 
@@ -18,9 +19,23 @@ void require(bool condition, const std::string& message) {
 	if (!condition) throw std::runtime_error(message);
 }
 
+std::pair<std::string, std::string> split_server_url(const std::string& value) {
+	const auto scheme = value.find("://");
+	const auto path_start = value.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+	return {
+		path_start == std::string::npos ? value : value.substr(0, path_start),
+		path_start == std::string::npos ? std::string{} : value.substr(path_start)
+	};
+}
+
 class Api {
 public:
-	explicit Api(std::string server) : server_(std::move(server)) {}
+	explicit Api(std::string server) {
+		auto endpoint = split_server_url(server);
+		server_ = std::move(endpoint.first);
+		path_prefix_ = std::move(endpoint.second);
+		while (path_prefix_.size() > 1 && path_prefix_.back() == '/') path_prefix_.pop_back();
+	}
 
 	std::string add_client() {
 		const std::string token = mist::randombase64url(32);
@@ -38,7 +53,7 @@ public:
 		if (const auto found = auth_.find(client_id); found != auth_.end()) {
 			headers.emplace("Authorization", "Bearer " + found->second);
 		}
-		const auto response = client.Post(path, headers, body.dump(), "application/json");
+		const auto response = client.Post(path_prefix_ + path, headers, body.dump(), "application/json");
 		if (!response) throw std::runtime_error("request_failed:" + path);
 		if (response->status != expected_status) {
 			throw std::runtime_error("unexpected_status:" + path + ":" + std::to_string(response->status));
@@ -50,7 +65,7 @@ public:
 		for (int attempt = 0; attempt < 10; ++attempt) {
 			httplib::Client client(server_);
 			client.set_connection_timeout(2, 0);
-			if (const auto response = client.Get("/health"); response && response->status == 200) return;
+			if (const auto response = client.Get(path_prefix_ + "/health"); response && response->status == 200) return;
 			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		}
 		throw std::runtime_error("server_not_ready");
@@ -58,6 +73,7 @@ public:
 
 private:
 	std::string server_;
+	std::string path_prefix_;
 	std::map<std::string, std::string> auth_;
 };
 
@@ -87,7 +103,7 @@ int main(int argc, char** argv) {
 		api.wait_until_ready();
 		const auto old_policy = api.post("/version/check", Json{{"client_version", "0.4.0"}});
 		require(old_policy.value("update_required", false), "minimum_version_not_enforced");
-		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.6.0"}});
+		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.6.1"}});
 		require(!current_policy.value("update_required", true), "current_version_rejected");
 
 		const std::string alice_id = api.add_client();
@@ -102,16 +118,16 @@ int main(int argc, char** argv) {
 		const std::string bob_temp_id = mist::totp_identity(bob_totp, current_seconds);
 		api.post("/identity/refresh", Json{
 			{"client_id", "m_" + std::string(64, '0')}, {"public_key", public_key(alice_pair)},
-			{"temp_id", alice_temp_id}, {"client_version", "0.6.0"}
+			{"temp_id", alice_temp_id}, {"client_version", "0.6.1"}
 		}, 401);
 
 		const auto alice_identity = api.post("/identity/refresh", Json{
 			{"client_id", alice_id}, {"public_key", public_key(alice_pair)},
-				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.6.0"}
+				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.6.1"}
 		});
 		const auto bob_identity = api.post("/identity/refresh", Json{
 			{"client_id", bob_id}, {"public_key", public_key(bob_pair)},
-				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.6.0"}
+				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.6.1"}
 		});
 		require(alice_identity["identity"]["temp_id"] == alice_temp_id, "alice_identity_failed");
 
@@ -179,11 +195,11 @@ int main(int argc, char** argv) {
 		auto dave_totp = mist::create_totp_binding();
 		const auto charlie_identity = api.post("/identity/refresh", Json{
 			{"client_id", charlie_id}, {"public_key", public_key(charlie_pair)},
-			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.6.0"}
+			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.6.1"}
 		});
 		const auto dave_identity = api.post("/identity/refresh", Json{
 			{"client_id", dave_id}, {"public_key", public_key(dave_pair)},
-			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.6.0"}
+			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.6.1"}
 		});
 		const auto update_session = api.post("/session/create", Json{
 			{"client_id", charlie_id}, {"target_temp_id", dave_identity["identity"]["temp_id"]},
