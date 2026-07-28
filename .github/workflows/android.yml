@@ -57,12 +57,12 @@ jobs:
           QT_HOST_PATH: ${{ runner.temp }}/Qt/6.10.2/gcc_64
           ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
           OPENSSL_ROOT_DIR: ${{ runner.temp }}/openssl-android
-          MIST_VERSION: 0.5.0
+          MIST_VERSION: 0.6.0
         run: bash packaging/android/build-android.sh "${{ matrix.flavor }}" "$RUNNER_TEMP/release"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MIST-Android-${{ matrix.flavor }}-0.5.0
+          name: MIST-Android-${{ matrix.flavor }}-0.6.0
           path: |
             ${{ runner.temp }}/release/*.apk
             ${{ runner.temp }}/release/*.sha256
