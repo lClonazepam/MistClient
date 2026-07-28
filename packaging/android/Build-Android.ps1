@@ -19,9 +19,23 @@ $toolchain = Join-Path $QtAndroidRoot "lib\cmake\Qt6\qt.toolchain.cmake"
 $openSslIncludeDir = Join-Path $OpenSslRoot "include"
 $openSslCryptoLibrary = Get-ChildItem -LiteralPath $OpenSslRoot -Recurse -Filter "libcrypto.a" | Select-Object -First 1
 $openSslSslLibrary = Get-ChildItem -LiteralPath $OpenSslRoot -Recurse -Filter "libssl.a" | Select-Object -First 1
+$signingVariables = @(
+    "QT_ANDROID_KEYSTORE_PATH",
+    "QT_ANDROID_KEYSTORE_ALIAS",
+    "QT_ANDROID_KEYSTORE_STORE_PASS",
+    "QT_ANDROID_KEYSTORE_KEY_PASS"
+)
 
 if (-not $openSslCryptoLibrary -or -not $openSslSslLibrary -or -not (Test-Path -LiteralPath $openSslIncludeDir -PathType Container)) {
     throw "Android OpenSSL installation is incomplete: $OpenSslRoot"
+}
+foreach ($name in $signingVariables) {
+    if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+        throw "$name is required"
+    }
+}
+if (-not (Test-Path -LiteralPath $env:QT_ANDROID_KEYSTORE_PATH -PathType Leaf)) {
+    throw "Android release keystore was not found: $env:QT_ANDROID_KEYSTORE_PATH"
 }
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
@@ -29,6 +43,7 @@ if (Test-Path -LiteralPath $workRoot) { Remove-Item -LiteralPath $workRoot -Recu
 
 try {
     cmake -S $repoRoot -B $buildDir -G Ninja `
+        -DCMAKE_BUILD_TYPE=Release `
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
         "-DQT_HOST_PATH=$QtHostPath" `
         "-DANDROID_SDK_ROOT=$AndroidSdkRoot" `
@@ -40,6 +55,7 @@ try {
         -DOPENSSL_USE_STATIC_LIBS=TRUE `
         "-DMIST_VERSION=$Version" `
         "-DMIST_LITE_DEFAULT=$($Lite.IsPresent.ToString().ToUpperInvariant())" `
+        -DQT_ANDROID_SIGN_APK=ON `
         -DMIST_BUILD_QT_UI=ON -DBUILD_TESTING=OFF
     if ($LASTEXITCODE -ne 0) { throw "Android configure failed" }
 
