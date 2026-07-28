@@ -3,6 +3,7 @@
 #include "mist/totp.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
@@ -192,6 +193,8 @@ Json version_policy(const Json& body) {
 
 void respond(httplib::Response& res, int status, const Json& body) {
 	res.status = status;
+	res.set_header("Cache-Control", "no-store");
+	res.set_header("X-Content-Type-Options", "nosniff");
 	res.set_content(body.dump(), "application/json; charset=utf-8");
 }
 
@@ -210,18 +213,38 @@ std::optional<Json> parse_body(const httplib::Request& req, httplib::Response& r
 	}
 }
 
-bool rate_limit(const httplib::Request& req, httplib::Response& res, const std::string& client_id) {
-	const auto& client = client_id.empty() ? req.remote_addr : client_id;
-	const auto key = client + ":" + req.path;
+std::string request_origin(const httplib::Request& req) {
+	const std::string forwarded = req.get_header_value("X-Real-IP");
+	if (!forwarded.empty() && forwarded.size() <= 64 && std::all_of(forwarded.begin(), forwarded.end(), [](unsigned char value) {
+		return std::isxdigit(value) || value == '.' || value == ':';
+	})) return forwarded;
+	return req.remote_addr;
+}
+
+bool rate_limit(const httplib::Request& req, httplib::Response& res,
+	const std::string& client_id, std::size_t limit = 180) {
 	const auto t = now();
 	std::lock_guard<std::mutex> lock(state.mutex);
-	auto& bucket = state.rate[key];
-	if (bucket.second <= t) {
-		bucket = {1, t + std::chrono::minutes(1)};
-		return true;
+	if (state.rate.size() > 8192) {
+		for (auto it = state.rate.begin(); it != state.rate.end();) {
+			if (it->second.second <= t) it = state.rate.erase(it);
+			else ++it;
+		}
+		if (state.rate.size() > 16384) {
+			respond(res, 429, error_json("rate_limited"));
+			return false;
+		}
 	}
-	bucket.first += 1;
-	if (bucket.first > 180) {
+	const auto take = [&](const std::string& key, std::size_t maximum) {
+		auto& bucket = state.rate[key];
+		if (bucket.second <= t) {
+			bucket = {1, t + std::chrono::minutes(1)};
+			return true;
+		}
+		return ++bucket.first <= maximum;
+	};
+	if (!take("ip:" + request_origin(req) + ":" + req.path, client_id.empty() ? limit : limit * 8) ||
+		(!client_id.empty() && !take("client:" + client_id + ":" + req.path, limit))) {
 		respond(res, 429, error_json("rate_limited"));
 		return false;
 	}
@@ -781,11 +804,14 @@ void parse_args(int argc, char** argv) {
 
 void update_download(httplib::Server& server, const std::string& route,
 	const std::string& path, const std::string& content_type) {
-	server.Get(route, [path, content_type](const httplib::Request&, httplib::Response& res) {
+	server.Get(route, [path, content_type](const httplib::Request& req, httplib::Response& res) {
+		if (!rate_limit(req, res, {}, 12)) return;
 		if (path.empty() || !std::filesystem::is_regular_file(path)) {
 			respond(res, 404, error_json("update_not_found"));
 			return;
 		}
+		res.set_header("Cache-Control", "no-store");
+		res.set_header("X-Content-Type-Options", "nosniff");
 		res.set_file_content(path, content_type);
 	});
 }
@@ -797,6 +823,8 @@ int main(int argc, char** argv) {
 		parse_args(argc, argv);
 		httplib::Server server;
 		server.set_payload_max_length(config.max_payload_bytes + 65536);
+		server.set_read_timeout(15, 0);
+		server.set_write_timeout(90, 0);
 
 		server.Get("/health", [](const httplib::Request&, httplib::Response& res) {
 			std::lock_guard<std::mutex> lock(state.mutex);
