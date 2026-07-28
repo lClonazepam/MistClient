@@ -1,4 +1,5 @@
 #include "mist/crypto.h"
+#include "mist/base64.h"
 #include "mist/totp.h"
 
 #include <algorithm>
@@ -23,7 +24,7 @@ using mist::Json;
 namespace {
 
 #ifndef MIST_SERVER_VERSION
-#define MIST_SERVER_VERSION "0.5.0"
+#define MIST_SERVER_VERSION "0.6.0"
 #endif
 
 using Clock = std::chrono::steady_clock;
@@ -44,17 +45,22 @@ struct Config {
 	std::string latest_client_version = MIST_SERVER_VERSION;
 	std::string update_url;
 	std::string update_sha256;
+	std::string update_signature;
 	std::string windows_update_url;
 	std::string windows_update_sha256;
+	std::string windows_update_signature;
 	std::string windows_update_file;
 	std::string linux_update_url;
 	std::string linux_update_sha256;
+	std::string linux_update_signature;
 	std::string linux_update_file;
 	std::string android_update_url;
 	std::string android_update_sha256;
+	std::string android_update_signature;
 	std::string android_update_file;
 	std::string android_lite_update_url;
 	std::string android_lite_update_sha256;
+	std::string android_lite_update_signature;
 	std::string android_lite_update_file;
 };
 
@@ -151,21 +157,26 @@ Json version_policy(const Json& body) {
 	const std::string flavor = body.value("client_flavor", "full");
 	std::string update_url = config.update_url;
 	std::string update_sha256 = config.update_sha256;
+	std::string update_signature = config.update_signature;
 	if (platform == "windows" && !config.windows_update_url.empty()) {
 		update_url = config.windows_update_url;
 		update_sha256 = config.windows_update_sha256;
+		update_signature = config.windows_update_signature;
 	}
 	else if (platform == "linux" && !config.linux_update_url.empty()) {
 		update_url = config.linux_update_url;
 		update_sha256 = config.linux_update_sha256;
+		update_signature = config.linux_update_signature;
 	}
 	else if (platform == "android" && flavor == "lite" && !config.android_lite_update_url.empty()) {
 		update_url = config.android_lite_update_url;
 		update_sha256 = config.android_lite_update_sha256;
+		update_signature = config.android_lite_update_signature;
 	}
 	else if (platform == "android" && !config.android_update_url.empty()) {
 		update_url = config.android_update_url;
 		update_sha256 = config.android_update_sha256;
+		update_signature = config.android_update_signature;
 	}
 	return Json{
 		{"current_version", client_version},
@@ -174,7 +185,8 @@ Json version_policy(const Json& body) {
 		{"update_required", version_less(client_version, config.minimum_client_version)},
 		{"update_available", version_less(client_version, config.latest_client_version)},
 		{"update_url", update_url},
-		{"update_sha256", update_sha256}
+		{"update_sha256", update_sha256},
+		{"update_signature", update_signature}
 	};
 }
 
@@ -198,10 +210,8 @@ std::optional<Json> parse_body(const httplib::Request& req, httplib::Response& r
 	}
 }
 
-bool rate_limit(const httplib::Request& req, httplib::Response& res) {
-	const auto client = req.get_header_value("X-Mist-Client").empty()
-		? req.remote_addr
-		: req.get_header_value("X-Mist-Client");
+bool rate_limit(const httplib::Request& req, httplib::Response& res, const std::string& client_id) {
+	const auto& client = client_id.empty() ? req.remote_addr : client_id;
 	const auto key = client + ":" + req.path;
 	const auto t = now();
 	std::lock_guard<std::mutex> lock(state.mutex);
@@ -213,6 +223,28 @@ bool rate_limit(const httplib::Request& req, httplib::Response& res) {
 	bucket.first += 1;
 	if (bucket.first > 180) {
 		respond(res, 429, error_json("rate_limited"));
+		return false;
+	}
+	return true;
+}
+
+bool authenticate(const httplib::Request& req, const Json& body, httplib::Response& res) {
+	const std::string client_id = body.value("client_id", body.value("initiator_client_id", ""));
+	const std::string authorization = req.get_header_value("Authorization");
+	if (client_id.empty() || authorization.rfind("Bearer ", 0) != 0) {
+		respond(res, 401, error_json("authentication_required"));
+		return false;
+	}
+	const std::string token = authorization.substr(7);
+	try {
+		if (token.size() > 64 || mist::base64_decode(token).size() != 32 ||
+			client_id != "m_" + mist::sha256hex(token)) {
+			respond(res, 401, error_json("authentication_failed"));
+			return false;
+		}
+	}
+	catch (...) {
+		respond(res, 401, error_json("authentication_failed"));
 		return false;
 	}
 	return true;
@@ -294,7 +326,21 @@ Json refresh_identity(const Json& body) {
 	const std::string requested_temp_id = body.value("temp_id", "");
 	if (!mist::validtotpidentity(requested_temp_id)) throw std::runtime_error("invalid_totp_identity");
 	const Json public_key = body.value("public_key", Json::object());
-	if (!public_key.contains("key")) throw std::runtime_error("public_key_required");
+	if (!public_key.is_object() || public_key.value("alg", "") != "X25519-A256GCM" ||
+		!public_key.contains("key") || !public_key["key"].is_string()) {
+		throw std::runtime_error("public_key_required");
+	}
+	try {
+		if (mist::base64_decode(public_key["key"].get<std::string>()).size() != 32) {
+			throw std::runtime_error("public_key_invalid");
+		}
+	}
+	catch (const std::runtime_error&) {
+		throw;
+	}
+	catch (...) {
+		throw std::runtime_error("public_key_invalid");
+	}
 
 	std::lock_guard<std::mutex> lock(state.mutex);
 	const auto t = now();
@@ -456,7 +502,6 @@ Json accept_session(const Json& body) {
 		{"max_messages", session.max_messages},
 		{"keep_alive", session.keep_alive}
 	});
-	// Return peer material immediately so the acceptor can decrypt without waiting for poll.
 	return Json{
 		{"session_id", session_id},
 		{"status", "active"},
@@ -513,7 +558,17 @@ Json relay_message(const Json& body) {
 	const std::string client_id = body.value("client_id", "");
 	const std::string session_id = body.value("session_id", "");
 	const Json envelope = body.value("envelope", Json::object());
-	if (envelope.dump().size() > config.max_payload_bytes) throw std::runtime_error("payload_too_large");
+	if (!envelope.is_object() || envelope.value("alg", "") != "X25519-A256GCM" ||
+		!envelope.contains("iv") || !envelope["iv"].is_string() ||
+		!envelope.contains("ciphertext") || !envelope["ciphertext"].is_string() ||
+		!envelope.contains("tag") || !envelope["tag"].is_string()) {
+		throw std::runtime_error("invalid_envelope");
+	}
+	if (envelope.dump().size() > config.max_payload_bytes ||
+		envelope["iv"].get_ref<const std::string&>().size() > 32 ||
+		envelope["tag"].get_ref<const std::string&>().size() > 32) {
+		throw std::runtime_error("payload_too_large");
+	}
 
 	std::lock_guard<std::mutex> lock(state.mutex);
 	Session& session = require_active_session_locked(session_id);
@@ -672,11 +727,14 @@ void cleanup_loop() {
 	}
 }
 
-void post(httplib::Server& server, const std::string& path, Json (*handler)(const Json&)) {
-	server.Post(path, [handler](const httplib::Request& req, httplib::Response& res) {
-		if (!rate_limit(req, res)) return;
+void post(httplib::Server& server, const std::string& path, Json (*handler)(const Json&), bool auth = true) {
+	server.Post(path, [handler, auth](const httplib::Request& req, httplib::Response& res) {
 		const auto body = parse_body(req, res);
 		if (!body) return;
+		if (auth && !authenticate(req, *body, res)) return;
+		const std::string client_id = auth
+			? body->value("client_id", body->value("initiator_client_id", "")) : std::string{};
+		if (!rate_limit(req, res, client_id)) return;
 		try {
 			respond(res, 200, handler(*body));
 		}
@@ -702,17 +760,22 @@ void parse_args(int argc, char** argv) {
 	if (const char* value = std::getenv("MIST_LATEST_CLIENT_VERSION")) config.latest_client_version = value;
 	if (const char* value = std::getenv("MIST_UPDATE_URL")) config.update_url = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256")) config.update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE")) config.update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_URL_WINDOWS")) config.windows_update_url = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256_WINDOWS")) config.windows_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_WINDOWS")) config.windows_update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_FILE_WINDOWS")) config.windows_update_file = value;
 	if (const char* value = std::getenv("MIST_UPDATE_URL_LINUX")) config.linux_update_url = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256_LINUX")) config.linux_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_LINUX")) config.linux_update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_FILE_LINUX")) config.linux_update_file = value;
 	if (const char* value = std::getenv("MIST_UPDATE_URL_ANDROID")) config.android_update_url = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256_ANDROID")) config.android_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_ANDROID")) config.android_update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_FILE_ANDROID")) config.android_update_file = value;
 	if (const char* value = std::getenv("MIST_UPDATE_URL_ANDROID_LITE")) config.android_lite_update_url = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256_ANDROID_LITE")) config.android_lite_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_ANDROID_LITE")) config.android_lite_update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_FILE_ANDROID_LITE")) config.android_lite_update_file = value;
 }
 
@@ -745,7 +808,7 @@ int main(int argc, char** argv) {
 		});
 
 		post(server, "/identity/refresh", refresh_identity);
-		post(server, "/version/check", version_policy);
+		post(server, "/version/check", version_policy, false);
 		update_download(server, "/updates/windows", config.windows_update_file,
 			"application/vnd.microsoft.portable-executable");
 		update_download(server, "/updates/linux", config.linux_update_file,
@@ -755,7 +818,7 @@ int main(int argc, char** argv) {
 		update_download(server, "/updates/android-lite", config.android_lite_update_file,
 			"application/vnd.android.package-archive");
 		post(server, "/key/generate", generate_key);
-		post(server, "/key/redeem", redeem_key);
+		post(server, "/key/redeem", redeem_key, false);
 		post(server, "/session/create", create_session);
 		post(server, "/session/accept", accept_session);
 		post(server, "/session/relay", relay_message);

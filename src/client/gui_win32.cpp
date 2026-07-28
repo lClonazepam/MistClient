@@ -387,7 +387,6 @@ void run_command(int id) {
 			append_log(tr(L"One-time key generated.", L"一次性密钥已生成。"));
 		}
 		else if (id == kRedeemKey) {
-			// Convenience mode: redeem one-time key -> current Live ID -> request session.
 			const auto redeemed = app.client->redeem_key(narrow(text(app.key)));
 			const std::string temp_id = redeemed["identity"]["temp_id"].get<std::string>();
 			set_text(app.target_id, temp_id);
@@ -797,7 +796,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
 
 	try {
 		const char* configured = std::getenv("MIST_SERVER_URL");
-		const std::string server = configured ? configured : "http://93.127.141.226:10054";
+		const std::string server = configured ? configured : "https://pct.monster/mist-api";
 		app.client = std::make_unique<mist::Client>(server, post_event, post_error);
 		app.client->start();
 		update_identity();

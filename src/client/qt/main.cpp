@@ -77,7 +77,7 @@ int main(int argc, char* argv[]) {
 	QCoreApplication::setApplicationName("MIST Desktop");
 	QQuickStyle::setStyle("Basic");
 
-	QString server = QStringLiteral("http://93.127.141.226:10054");
+	QString server = QStringLiteral("https://pct.monster/mist-api");
 	bool lite = QFileInfo(QCoreApplication::applicationFilePath()).baseName().contains(
 		QStringLiteral("lite"), Qt::CaseInsensitive);
 #ifdef MIST_LITE_DEFAULT_BUILD

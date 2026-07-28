@@ -14,6 +14,8 @@
 namespace mist {
 namespace {
 
+constexpr std::size_t kMaxCiphertextBytes = 4 * 1024 * 1024;
+
 std::runtime_error openssl_error(const std::string& message) {
 	const unsigned long code = ERR_get_error();
 	if (!code) return std::runtime_error(message);
@@ -61,6 +63,25 @@ std::vector<std::uint8_t> sha256_bytes(const std::vector<std::uint8_t>& value) {
 	return digest;
 }
 
+bool verify_ed25519(const std::string& public_key_base64, const std::string& message,
+	const std::string& signature_base64) {
+	try {
+		const auto public_key = base64_decode(public_key_base64);
+		const auto signature = base64_decode(signature_base64);
+		if (public_key.size() != 32 || signature.size() != 64) return false;
+		PKeyPtr key(EVP_PKEY_new_raw_public_key(
+			EVP_PKEY_ED25519, nullptr, public_key.data(), public_key.size()));
+		if (!key) return false;
+		std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+		if (!context || EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) != 1) return false;
+		return EVP_DigestVerify(context.get(), signature.data(), signature.size(),
+			reinterpret_cast<const unsigned char*>(message.data()), message.size()) == 1;
+	}
+	catch (...) {
+		return false;
+	}
+}
+
 KeyPair createx25519keypair() {
 	EVP_PKEY_CTX* raw_ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr);
 	if (!raw_ctx) throw openssl_error("x25519_context_failed");
@@ -74,6 +95,7 @@ KeyPair createx25519keypair() {
 
 std::vector<std::uint8_t> derive_x25519_secret(EVP_PKEY* private_key, const std::string& peer_public_key_base64) {
 	const auto peer_public = base64_decode(peer_public_key_base64);
+	if (peer_public.size() != 32) throw std::runtime_error("peer_key_invalid");
 	EVP_PKEY* raw_peer = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, peer_public.data(), peer_public.size());
 	if (!raw_peer) throw openssl_error("peer_key_import_failed");
 	PKeyPtr peer(raw_peer);
@@ -144,9 +166,22 @@ Json decrypt_json(const std::vector<std::uint8_t>& key, const Json& envelope) {
 std::vector<std::uint8_t> decrypt_bytes(const std::vector<std::uint8_t>& key,
 	const Json& envelope, const std::string& aad) {
 	if (key.size() != 32) throw std::runtime_error("aes_key_must_be_32_bytes");
+	if (!envelope.is_object() || envelope.value("alg", "") != "X25519-A256GCM" ||
+		!envelope.contains("iv") || !envelope["iv"].is_string() ||
+		!envelope.contains("ciphertext") || !envelope["ciphertext"].is_string() ||
+		!envelope.contains("tag") || !envelope["tag"].is_string()) {
+		throw std::runtime_error("invalid_envelope");
+	}
+	if (envelope["ciphertext"].get_ref<const std::string&>().size() >
+		((kMaxCiphertextBytes + 2) / 3) * 4 + 4) {
+		throw std::runtime_error("ciphertext_too_large");
+	}
 	const auto iv = base64_decode(envelope.at("iv").get<std::string>());
 	const auto ciphertext = base64_decode(envelope.at("ciphertext").get<std::string>());
 	const auto tag = base64_decode(envelope.at("tag").get<std::string>());
+	if (iv.size() != 12 || tag.size() != 16 || ciphertext.size() > kMaxCiphertextBytes) {
+		throw std::runtime_error("invalid_envelope");
+	}
 	std::vector<std::uint8_t> plaintext(ciphertext.size() + 16);
 	int len = 0;
 	int plaintext_len = 0;

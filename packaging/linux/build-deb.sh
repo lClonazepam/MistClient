@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version="${1:-0.5.0}"
+version="${1:-0.6.0}"
 output_dir="${2:-$PWD/release}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work_root="$output_dir/.mist-deb-work"
@@ -17,6 +17,7 @@ trap cleanup EXIT
 
 mkdir -p "$output_dir" "$package_root/DEBIAN" "$package_root/usr/bin" \
   "$package_root/usr/share/applications" \
+  "$package_root/usr/share/doc/mist-desktop" \
   "$package_root/usr/share/icons/hicolor/256x256/apps"
 
 cmake_args=(
@@ -49,6 +50,7 @@ install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-desktop"
 install -m 0755 "$build_dir/mist_client_qt" "$package_root/usr/bin/mist-lite"
 install -m 0644 "$repo_root/src/client/mist.png" \
   "$package_root/usr/share/icons/hicolor/256x256/apps/mist.png"
+install -m 0644 "$repo_root/LICENSE" "$package_root/usr/share/doc/mist-desktop/LICENSE"
 
 printf '%s\n' \
   'Package: mist-desktop' \

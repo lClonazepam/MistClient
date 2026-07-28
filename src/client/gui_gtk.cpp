@@ -176,7 +176,6 @@ void on_generate(GtkButton*, gpointer) {
 
 void on_redeem(GtkButton*, gpointer) {
 	try {
-		// Convenience mode D: redeem one-time key then request session.
 		const auto redeemed = app.client->redeem_key(entry_text(app.key));
 		const std::string temp_id = redeemed["identity"]["temp_id"].get<std::string>();
 		set_entry(app.target_id, temp_id);
@@ -302,7 +301,7 @@ GtkWidget* labeled_row(GtkWidget* grid, int row, const char* label, GtkWidget* f
 	return field;
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
 	gtk_init(&argc, &argv);
@@ -382,7 +381,7 @@ int main(int argc, char** argv) {
 
 	try {
 		const char* configured = std::getenv("MIST_SERVER_URL");
-		const std::string server = configured ? configured : "http://93.127.141.226:10054";
+		const std::string server = configured ? configured : "https://pct.monster/mist-api";
 		app.client = std::make_unique<mist::Client>(server, post_event, post_error);
 		app.client->start();
 		update_identity();

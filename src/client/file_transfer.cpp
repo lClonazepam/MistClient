@@ -1,4 +1,5 @@
 #include "mist/file_transfer.h"
+#include "mist/base64.h"
 
 #include <httplib.h>
 
@@ -36,6 +37,8 @@ namespace {
 constexpr std::uint64_t kMaxFileSize = 4ULL * 1024 * 1024 * 1024;
 constexpr std::uint64_t kChunkSize = 256 * 1024;
 constexpr std::size_t kMaxTransfers = 8;
+constexpr std::size_t kMaxEndpoints = 8;
+constexpr std::size_t kMaxChunkResponse = 2 * 1024 * 1024;
 
 std::int64_t now_ms() {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -118,7 +121,6 @@ std::vector<std::string> local_ipv4_addresses() {
 #endif
 	std::sort(addresses.begin(), addresses.end());
 	addresses.erase(std::unique(addresses.begin(), addresses.end()), addresses.end());
-	addresses.push_back("127.0.0.1");
 	return addresses;
 }
 
@@ -154,7 +156,16 @@ Endpoint parse_endpoint(const std::string& value) {
 	if (!std::regex_match(value, match, pattern)) throw std::runtime_error("invalid_transfer_endpoint");
 	const int port = std::stoi(match[2].str());
 	if (port < 1 || port > 65535) throw std::runtime_error("invalid_transfer_endpoint");
-	return {match[1].str(), port};
+	in_addr address{};
+	const std::string host = match[1].str();
+	if (inet_pton(AF_INET, host.c_str(), &address) != 1) throw std::runtime_error("invalid_transfer_endpoint");
+	const std::uint32_t ipv4 = ntohl(address.s_addr);
+	const std::uint8_t first = static_cast<std::uint8_t>(ipv4 >> 24);
+	const std::uint8_t second = static_cast<std::uint8_t>((ipv4 >> 16) & 0xff);
+	if (first == 0 || first == 127 || (first == 169 && second == 254) || first >= 224 || ipv4 == 0xffffffffU) {
+		throw std::runtime_error("unsafe_transfer_endpoint");
+	}
+	return {host, port};
 }
 
 }
@@ -190,7 +201,10 @@ void validate_file_offer(const Json& offer) {
 	const auto chunk_size = offer.value("chunk_size", 0ULL);
 	const auto chunk_count = offer.value("chunk_count", 0ULL);
 	const auto expires_at = offer.value("expires_at", 0LL);
-	if (!std::regex_match(transfer_id, std::regex("[A-Za-z0-9_-]{20,128}")) || token.size() < 32 || token.size() > 256) {
+	bool valid_token = false;
+	try { valid_token = base64_decode(token).size() == 32; }
+	catch (...) {}
+	if (!std::regex_match(transfer_id, std::regex("[A-Za-z0-9_-]{20,128}")) || !valid_token) {
 		throw std::runtime_error("invalid_file_identity");
 	}
 	if (sanitize_file_name(name) != name || size > kMaxFileSize || chunk_size < 64 * 1024 || chunk_size > 1024 * 1024) {
@@ -204,10 +218,13 @@ void validate_file_offer(const Json& offer) {
 		throw std::runtime_error("file_offer_expired");
 	}
 	if (!offer.contains("endpoints") || !offer["endpoints"].is_array() ||
-		offer["endpoints"].empty() || offer["endpoints"].size() > 16) {
+		offer["endpoints"].empty() || offer["endpoints"].size() > kMaxEndpoints) {
 		throw std::runtime_error("invalid_transfer_endpoints");
 	}
-	for (const auto& endpoint : offer["endpoints"]) parse_endpoint(endpoint.get<std::string>());
+	for (const auto& endpoint : offer["endpoints"]) {
+		if (!endpoint.is_string()) throw std::runtime_error("invalid_transfer_endpoint");
+		parse_endpoint(endpoint.get<std::string>());
+	}
 }
 
 class FileTransferManager::Impl {
@@ -338,8 +355,14 @@ Json FileTransferManager::provide(const std::string& file_path, const std::vecto
 	}
 	Json endpoints = Json::array();
 	for (const auto& address : local_ipv4_addresses()) {
-		endpoints.push_back("http://" + address + ":" + std::to_string(impl_->port_));
+		const std::string endpoint = "http://" + address + ":" + std::to_string(impl_->port_);
+		try {
+			parse_endpoint(endpoint);
+			if (endpoints.size() < kMaxEndpoints) endpoints.push_back(endpoint);
+		}
+		catch (...) {}
 	}
+	if (endpoints.empty()) throw std::runtime_error("no_reachable_peer_endpoint");
 	return Json{
 		{"kind", "file_offer"}, {"version", 1}, {"transfer_id", transfer_id},
 		{"name", sanitize_file_name(path.filename().u8string())}, {"size", size}, {"sha256", hash},
@@ -385,6 +408,10 @@ Json FileTransferManager::download(const Json& offer, const std::vector<std::uin
 					auto response = client.Get(path, httplib::Headers{{"Authorization", "Bearer " + offer.at("token").get<std::string>()}});
 					if (!response) throw std::runtime_error("peer_connection_failed");
 					if (response->status != 200) throw std::runtime_error("peer_response_" + std::to_string(response->status));
+					if (response->body.size() > kMaxChunkResponse ||
+						response->get_header_value("Content-Type").find("application/json") != 0) {
+						throw std::runtime_error("peer_response_invalid");
+					}
 					const auto bytes = decrypt_bytes(session_key, Json::parse(response->body), chunk_aad(offer, index));
 					const auto expected = std::min(offer.at("chunk_size").get<std::uint64_t>(), size - written);
 					if (bytes.size() != expected) throw std::runtime_error("chunk_size_mismatch");

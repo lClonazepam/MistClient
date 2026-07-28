@@ -27,6 +27,8 @@ std::vector<std::uint8_t> randombytes(std::size_t count);
 std::string randombase64url(std::size_t count);
 std::string sha256hex(const std::string& value);
 std::vector<std::uint8_t> sha256_bytes(const std::vector<std::uint8_t>& value);
+bool verify_ed25519(const std::string& public_key_base64, const std::string& message,
+	const std::string& signature_base64);
 
 KeyPair createx25519keypair();
 std::vector<std::uint8_t> derive_x25519_secret(EVP_PKEY* private_key, const std::string& peer_public_key_base64);

@@ -223,6 +223,7 @@ private:
 	QString latest_version_;
 	QString update_url_;
 	QString update_sha256_;
+	QString update_signature_;
 	QString update_status_;
 	QNetworkAccessManager network_;
 };

@@ -9,6 +9,8 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QWindow>
 #include <QtConcurrent>
@@ -16,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <memory>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -30,6 +33,39 @@
 #endif
 
 namespace {
+
+constexpr auto kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
+constexpr qint64 kMaxUpdateBytes = 512LL * 1024 * 1024;
+
+QString updatePlatform() {
+#ifdef Q_OS_WIN
+	return QStringLiteral("windows");
+#elif defined(Q_OS_ANDROID)
+	return QStringLiteral("android");
+#else
+	return QStringLiteral("linux");
+#endif
+}
+
+QString updateFlavor() {
+#ifdef MIST_LITE_DEFAULT_BUILD
+	return QStringLiteral("lite");
+#else
+	return QStringLiteral("full");
+#endif
+}
+
+QString updateManifest(const QString& version, const QString& url, const QString& sha256) {
+	return QStringLiteral("MIST-UPDATE-V1\n%1\n%2\n%3\n%4\n%5")
+		.arg(version, updatePlatform(), updateFlavor(), url, sha256.toLower());
+}
+
+bool trustedUpdateUrl(const QUrl& url) {
+	return url.isValid() && url.scheme() == QStringLiteral("https") &&
+		(url.host() == QStringLiteral("pct.monster") || url.host() == QStringLiteral("www.pct.monster")) &&
+		(url.port(-1) == -1 || url.port() == 443) && url.userInfo().isEmpty() &&
+		url.fragment().isEmpty() && url.path().startsWith(QStringLiteral("/mist-api/updates/"));
+}
 
 QString formatBytes(std::uint64_t bytes) {
 	static const char* units[] = {"B", "KB", "MB", "GB"};
@@ -308,45 +344,92 @@ void MistViewModel::setComposeBurn(bool enabled) {
 
 void MistViewModel::installUpdate() {
 	if (!update_required_ || update_url_.isEmpty() || network_.findChild<QNetworkReply*>()) return;
+	const QUrl url(update_url_);
+	static const QRegularExpression shaPattern(QStringLiteral("^[0-9a-fA-F]{64}$"));
+	const QString manifest = updateManifest(latest_version_, update_url_, update_sha256_);
+	if (!trustedUpdateUrl(url) || !shaPattern.match(update_sha256_).hasMatch() ||
+		!mist::verify_ed25519(kUpdatePublicKey, manifest.toUtf8().toStdString(),
+			update_signature_.toStdString())) {
+		update_status_ = chinese_ ? QStringLiteral("更新签名无效") : QStringLiteral("Update signature is invalid");
+		emit updateChanged();
+		return;
+	}
+#ifdef Q_OS_WIN
+	const QString suffix = QStringLiteral(".exe");
+#elif defined(Q_OS_ANDROID)
+	const QString suffix = QStringLiteral(".apk");
+#else
+	const QString suffix = QStringLiteral(".deb");
+#endif
+	QString safeVersion = latest_version_;
+	safeVersion.replace(QRegularExpression(QStringLiteral("[^0-9A-Za-z._-]")), QStringLiteral("_"));
+	const QString path = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+		.filePath(QStringLiteral("MIST-Update-%1%2").arg(safeVersion, suffix));
+	auto file = std::make_shared<QSaveFile>(path);
+	if (!file->open(QIODevice::WriteOnly)) {
+		update_status_ = chinese_ ? QStringLiteral("无法保存更新") : QStringLiteral("Could not save update");
+		emit updateChanged();
+		return;
+	}
+	auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+	auto received = std::make_shared<qint64>(0);
+	auto writeFailed = std::make_shared<bool>(false);
 	update_status_ = chinese_ ? QStringLiteral("正在下载更新") : QStringLiteral("Downloading update");
 	update_progress_ = 0.0;
 	emit updateChanged();
-	auto* reply = network_.get(QNetworkRequest(QUrl(update_url_)));
-	connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
-		if (total > 0) update_progress_ = static_cast<double>(received) / static_cast<double>(total);
+	QNetworkRequest request(url);
+	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+	request.setRawHeader("Accept", "application/octet-stream");
+	auto* reply = network_.get(request);
+	auto redirects = std::make_shared<int>(0);
+	connect(reply, &QNetworkReply::redirected, this, [reply, redirects](const QUrl& target) {
+		if (++*redirects > 3 || !trustedUpdateUrl(target)) reply->abort();
+	});
+	connect(reply, &QNetworkReply::downloadProgress, this, [this, reply](qint64 current, qint64 total) {
+		if (current > kMaxUpdateBytes || total > kMaxUpdateBytes) {
+			reply->abort();
+			return;
+		}
+		if (total > 0) update_progress_ = static_cast<double>(current) / static_cast<double>(total);
 		emit updateChanged();
 	});
-	connect(reply, &QNetworkReply::finished, this, [this, reply] {
-		const QByteArray payload = reply->readAll();
+	connect(reply, &QIODevice::readyRead, this, [reply, file, hash, received, writeFailed] {
+		const QByteArray data = reply->readAll();
+		*received += data.size();
+		if (*received > kMaxUpdateBytes || file->write(data) != data.size()) {
+			*writeFailed = true;
+			reply->abort();
+			return;
+		}
+		hash->addData(data);
+	});
+	connect(reply, &QNetworkReply::finished, this, [this, reply, file, hash, received, writeFailed, path] {
+		const QByteArray tail = reply->readAll();
+		if (!tail.isEmpty()) {
+			*received += tail.size();
+			if (*received > kMaxUpdateBytes || file->write(tail) != tail.size()) *writeFailed = true;
+			else hash->addData(tail);
+		}
 		const QString error = reply->error() == QNetworkReply::NoError ? QString{} : reply->errorString();
 		reply->deleteLater();
-		if (!error.isEmpty() || payload.isEmpty()) {
+		if (!error.isEmpty() || *writeFailed || *received <= 0) {
+			file->cancelWriting();
 			update_status_ = chinese_ ? QStringLiteral("更新下载失败") : QStringLiteral("Update download failed");
 			emit updateChanged();
 			return;
 		}
-		const QString actual = QString::fromLatin1(QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+		const QString actual = QString::fromLatin1(hash->result().toHex());
 		if (update_sha256_.isEmpty() || actual.compare(update_sha256_, Qt::CaseInsensitive) != 0) {
+			file->cancelWriting();
 			update_status_ = chinese_ ? QStringLiteral("更新校验失败") : QStringLiteral("Update verification failed");
 			emit updateChanged();
 			return;
 		}
-#ifdef Q_OS_WIN
-		const QString suffix = QStringLiteral(".exe");
-#elif defined(Q_OS_ANDROID)
-		const QString suffix = QStringLiteral(".apk");
-#else
-		const QString suffix = QStringLiteral(".deb");
-#endif
-		const QString path = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-			.filePath(QStringLiteral("MIST-Update-%1%2").arg(latest_version_, suffix));
-		QFile file(path);
-		if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(payload) != payload.size()) {
+		if (!file->commit()) {
 			update_status_ = chinese_ ? QStringLiteral("无法保存更新") : QStringLiteral("Could not save update");
 			emit updateChanged();
 			return;
 		}
-		file.close();
 		update_status_ = chinese_ ? QStringLiteral("正在启动安装程序") : QStringLiteral("Starting installer");
 		emit updateChanged();
 #ifdef Q_OS_WIN
@@ -670,6 +753,7 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 		latest_version_ = QString::fromStdString(event.value("latest_version", ""));
 		update_url_ = QString::fromStdString(event.value("update_url", ""));
 		update_sha256_ = QString::fromStdString(event.value("update_sha256", ""));
+		update_signature_ = QString::fromStdString(event.value("update_signature", ""));
 		update_status_ = chinese_ ? QStringLiteral("必须更新后才能继续联网") : QStringLiteral("Update required to reconnect");
 		live_id_.clear();
 		session_id_.clear();
