@@ -22,8 +22,21 @@ namespace mist {
 namespace {
 
 #ifndef MIST_CLIENT_VERSION
-#define MIST_CLIENT_VERSION "0.6.0"
+#define MIST_CLIENT_VERSION "0.6.1"
 #endif
+
+std::pair<std::string, std::string> split_server_url(const std::string& value) {
+	const auto scheme = value.find("://");
+	const auto path_start = value.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+	std::string origin = path_start == std::string::npos ? value : value.substr(0, path_start);
+	std::string prefix = path_start == std::string::npos ? std::string{} : value.substr(path_start);
+	if (origin.empty() || prefix.find_first_of("?#") != std::string::npos) {
+		throw std::runtime_error("invalid_server_url");
+	}
+	while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
+	if (prefix == "/") prefix.clear();
+	return {std::move(origin), std::move(prefix)};
+}
 
 const char* client_platform() {
 #if defined(_WIN32)
@@ -219,11 +232,12 @@ void Client::stop() {
 }
 
 Json Client::post_json(const std::string& path, const Json& body) {
-	httplib::Client http(server_);
+	const auto endpoint = split_server_url(server_);
+	httplib::Client http(endpoint.first);
 	http.set_connection_timeout(5, 0);
 	http.set_read_timeout(10, 0);
 	http.set_write_timeout(10, 0);
-	const auto response = http.Post(path,
+	const auto response = http.Post(endpoint.second + path,
 		httplib::Headers{{"Authorization", "Bearer " + auth_token_}}, body.dump(), "application/json");
 	if (!response) throw std::runtime_error("request_failed:" + path);
 	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");

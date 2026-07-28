@@ -1,7 +1,7 @@
 param(
     [string]$OutputDir = "E:\Mistrelease",
     [string]$VcpkgRoot = "D:\vcpkg",
-    [string]$Version = "0.6.0",
+    [string]$Version = "0.6.1",
     [switch]$KeepWorkFiles
 )
 

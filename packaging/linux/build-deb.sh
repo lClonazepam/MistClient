@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version="${1:-0.6.0}"
+version="${1:-0.6.1}"
 output_dir="${2:-$PWD/release}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work_root="$output_dir/.mist-deb-work"
