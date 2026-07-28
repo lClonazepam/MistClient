@@ -57,7 +57,7 @@ install -m 0755 "$build_dir/mist_client_qt" "$package_root/opt/mist/bin/mist-des
 install -m 0755 "$build_dir/mist_client_qt" "$package_root/opt/mist/bin/mist-lite"
 patchelf --set-rpath '$ORIGIN/../lib' "$package_root/opt/mist/bin/mist-desktop"
 patchelf --set-rpath '$ORIGIN/../lib' "$package_root/opt/mist/bin/mist-lite"
-cp -a "$qt_root/lib/"libQt6*.so.6* "$package_root/opt/mist/lib/"
+cp -a "$qt_root/lib/"*.so* "$package_root/opt/mist/lib/"
 cp -a "$qt_root/plugins" "$package_root/opt/mist/"
 cp -a "$qt_root/qml" "$package_root/opt/mist/"
 if [[ -d "$qt_root/translations" ]]; then cp -a "$qt_root/translations" "$package_root/opt/mist/"; fi
