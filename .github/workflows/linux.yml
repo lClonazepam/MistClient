@@ -1,0 +1,42 @@
+name: Linux package
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/mist-platform
+    paths:
+      - CMakeLists.txt
+      - include/**
+      - src/**
+      - packaging/linux/**
+      - .github/workflows/linux.yml
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake libssl-dev ninja-build pkg-config
+          python -m pip install aqtinstall
+          aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O "$RUNNER_TEMP/Qt"
+
+      - name: Build DEB
+        env:
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/Qt/6.10.2/gcc_64
+        run: bash packaging/linux/build-deb.sh 0.6.1 "$RUNNER_TEMP/release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIST-Linux-0.6.1
+          path: |
+            ${{ runner.temp }}/release/*.deb
+            ${{ runner.temp }}/release/*.sha256
