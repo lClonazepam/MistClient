@@ -36,16 +36,20 @@ jobs:
 
       - name: Verify packaged runtimes
         run: |
-          root="$RUNNER_TEMP/deb-root"
-          dpkg-deb -x "$RUNNER_TEMP/release/mist-desktop_0.6.1_amd64.deb" "$root"
-          for app in mist-desktop mist-lite; do
-            set +e
-            QT_QPA_PLATFORM=offscreen MIST_SERVER_URL=http://127.0.0.1:9 \
-              timeout 8 "$root/opt/mist/bin/$app"
-            result=$?
+          dpkg-deb -c "$RUNNER_TEMP/release/mist-desktop_0.6.1_amd64.deb" | grep -q './usr/share/doc/mist-desktop/LICENSE'
+          docker run --rm -v "$RUNNER_TEMP/release:/release:ro" ubuntu:24.04 bash -c '
             set -e
-            test "$result" -eq 124
-          done
+            apt-get update >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y /release/mist-desktop_0.6.1_amd64.deb >/dev/null
+            test -s /usr/share/icons/hicolor/256x256/apps/mist.png
+            for app in mist-desktop mist-lite; do
+              set +e
+              QT_QPA_PLATFORM=offscreen MIST_SERVER_URL=http://127.0.0.1:9 timeout 8 "$app"
+              result=$?
+              set -e
+              test "$result" -eq 124
+            done
+          '
 
       - uses: actions/upload-artifact@v4
         with:

@@ -76,7 +76,7 @@ printf '%s\n' \
   'Priority: optional' \
   "Architecture: $arch" \
   'Maintainer: MIST' \
-  'Depends: libdbus-1-3, libegl1, libfontconfig1, libgl1, libssl3, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-shape0, libxcb-xinerama0, libxcb-xkb1' \
+  'Depends: libdbus-1-3, libegl1, libfontconfig1, libgl1, libglib2.0-0t64, libgssapi-krb5-2, libssl3, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-shape0, libxcb-xinerama0, libxcb-xkb1' \
   'Description: MIST end-to-end encrypted temporary communication client' \
   > "$package_root/DEBIAN/control"
 
