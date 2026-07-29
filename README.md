@@ -122,6 +122,8 @@ Useful client commands:
 
 ## Ubuntu release package
 
+The x86_64 DEB targets Ubuntu 24.04 or newer and carries its Qt 6.10 desktop runtime.
+
 Prebuilt Linux binaries can be placed in `~/mist_release`:
 
 ```bash
