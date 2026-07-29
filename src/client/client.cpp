@@ -19,6 +19,11 @@
 #endif
 
 #ifdef __ANDROID__
+#include <android/log.h>
+#include <dirent.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509_vfy.h>
 #include <unistd.h>
 #endif
 
@@ -82,11 +87,58 @@ std::int64_t systemtimeseconds() {
 		std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+void log_android_request_failure(const std::string& path, httplib::Error error) {
+#ifdef __ANDROID__
+	__android_log_print(ANDROID_LOG_WARN, "MIST", "request failed: %s: %s",
+		path.c_str(), httplib::to_string(error).c_str());
+#else
+	(void)path;
+	(void)error;
+#endif
+}
+
+#ifdef __ANDROID__
+X509_STORE* create_android_ca_store() {
+	static constexpr const char* kAndroidCaDirs[] = {
+		"/system/etc/security/cacerts",
+		"/apex/com.android.conscrypt/cacerts"
+	};
+	auto* store = X509_STORE_new();
+	if (!store) return nullptr;
+	int loaded = 0;
+	for (const char* dir_path : kAndroidCaDirs) {
+		DIR* dir = opendir(dir_path);
+		if (!dir) continue;
+		while (dirent* entry = readdir(dir)) {
+			if (entry->d_name[0] == '.') continue;
+			const std::string path = std::string(dir_path) + "/" + entry->d_name;
+			BIO* bio = BIO_new_file(path.c_str(), "rb");
+			if (!bio) continue;
+			while (X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) {
+				if (X509_STORE_add_cert(store, cert) == 1) ++loaded;
+				X509_free(cert);
+			}
+			ERR_clear_error();
+			BIO_free(bio);
+		}
+		closedir(dir);
+	}
+	if (loaded == 0) {
+		X509_STORE_free(store);
+		return nullptr;
+	}
+	return store;
+}
+#endif
+
 void configure_http_client(httplib::Client& http, const std::string& origin) {
 #ifdef __ANDROID__
 	if (origin.rfind("https://", 0) != 0) return;
+	if (auto* store = create_android_ca_store()) {
+		http.set_ca_cert_store(store);
+		return;
+	}
 	static constexpr const char* kAndroidCaDirs[] = {
-		"/apex/com.android.conscrypt/cacerts",
 		"/system/etc/security/cacerts"
 	};
 	for (const char* dir : kAndroidCaDirs) {
@@ -263,7 +315,10 @@ Json Client::post_json(const std::string& path, const Json& body) {
 	configure_http_client(http, endpoint.first);
 	const auto response = http.Post(endpoint.second + path,
 		httplib::Headers{{"Authorization", "Bearer " + auth_token_}}, body.dump(), "application/json");
-	if (!response) throw std::runtime_error("request_failed:" + path + ":" + httplib::to_string(response.error()));
+	if (!response) {
+		log_android_request_failure(path, response.error());
+		throw std::runtime_error("request_failed:" + path + ":" + httplib::to_string(response.error()));
+	}
 	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
 	Json parsed = Json::parse(response->body.empty() ? "{}" : response->body);
 	if (response->status < 200 || response->status >= 300) {

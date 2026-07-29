@@ -117,6 +117,70 @@ ApplicationWindow {
         }
     }
 
+    component MobileNavButton: Button {
+        id: navControl
+        property int navIndex: 0
+        property url source
+        property string label
+        property bool selected: app.section === navIndex
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        hoverEnabled: false
+        leftPadding: 0
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+        background: Rectangle {
+            radius: 7
+            color: navControl.selected ? app.subtleBg : "transparent"
+            Behavior on color {
+                enabled: !mist.reducedMotion
+                ColorAnimation { duration: 140 }
+            }
+        }
+        contentItem: Item {
+            implicitWidth: 72
+            implicitHeight: 58
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                width: navControl.selected ? 22 : 0
+                height: 3
+                radius: 2
+                color: app.accent
+                Behavior on width {
+                    enabled: !mist.reducedMotion
+                    NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                }
+            }
+            Column {
+                anchors.centerIn: parent
+                width: parent.width
+                spacing: 3
+                Image {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 21
+                    height: 21
+                    source: navControl.source
+                    opacity: navControl.selected ? 1 : 0.62
+                    fillMode: Image.PreserveAspectFit
+                }
+                Text {
+                    width: parent.width
+                    text: navControl.label
+                    color: navControl.selected ? app.accent : app.textSecondary
+                    font.pixelSize: 11
+                    font.weight: navControl.selected ? Font.DemiBold : Font.Medium
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+            }
+        }
+        onClicked: app.section = navIndex
+    }
+
     component MistField: TextField {
         id: field
         implicitHeight: 44
@@ -1073,56 +1137,36 @@ ApplicationWindow {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: mistMobile ? 64 : 0
+                    Layout.preferredHeight: mistMobile ? 72 : 0
                     visible: mistMobile
                     color: app.panelBg
                     Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: app.borderColor }
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 6
-                        Repeater {
-                            model: [
-                                { label: mist.chinese ? "中继" : "Relay", icon: "../icons/home.svg" },
-                                { label: mist.chinese ? "会话" : "Chat", icon: "../icons/activity.svg" },
-                                { label: mist.chinese ? "状态" : "Status", icon: "../icons/shield.svg" },
-                                { label: mist.chinese ? "设置" : "Settings", icon: "../icons/settings.svg" }
-                            ]
-                            Button {
-                                required property int index
-                                required property var modelData
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                text: modelData.label
-                                font.pixelSize: 10
-                                font.weight: app.section === index ? Font.DemiBold : Font.Medium
-                                background: Rectangle {
-                                    radius: 7
-                                    color: app.section === index ? app.subtleBg : "transparent"
-                                }
-                                contentItem: Column {
-                                    anchors.centerIn: parent
-                                    spacing: 2
-                                    Image {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        width: 18
-                                        height: 18
-                                        source: Qt.resolvedUrl(modelData.icon)
-                                        opacity: app.section === index ? 1 : 0.72
-                                    }
-                                    Text {
-                                        width: parent.width
-                                        text: modelData.label
-                                        color: app.section === index ? app.accent : app.textSecondary
-                                        font.pixelSize: 10
-                                        font.weight: app.section === index ? Font.DemiBold : Font.Medium
-                                        horizontalAlignment: Text.AlignHCenter
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                                onClicked: app.section = index
-                            }
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        anchors.topMargin: 6
+                        anchors.bottomMargin: 6
+                        spacing: 4
+                        MobileNavButton {
+                            navIndex: 0
+                            source: Qt.resolvedUrl("../icons/home.svg")
+                            label: mist.chinese ? "中继" : "Relay"
+                        }
+                        MobileNavButton {
+                            navIndex: 1
+                            source: Qt.resolvedUrl("../icons/activity.svg")
+                            label: mist.chinese ? "会话" : "Chat"
+                        }
+                        MobileNavButton {
+                            navIndex: 2
+                            source: Qt.resolvedUrl("../icons/shield.svg")
+                            label: mist.chinese ? "状态" : "Status"
+                        }
+                        MobileNavButton {
+                            navIndex: 3
+                            source: Qt.resolvedUrl("../icons/settings.svg")
+                            label: mist.chinese ? "设置" : "Settings"
                         }
                     }
                 }
