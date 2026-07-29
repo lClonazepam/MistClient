@@ -3,8 +3,6 @@ name: Linux package
 on:
   workflow_dispatch:
   push:
-    branches:
-      - codex/mist-platform
     paths:
       - CMakeLists.txt
       - include/**
