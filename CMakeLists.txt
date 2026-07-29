@@ -53,7 +53,10 @@ add_library(mist_client_core
 )
 
 target_link_libraries(mist_client_core PUBLIC mist_common httplib::httplib)
-target_compile_definitions(mist_client_core PUBLIC MIST_CLIENT_VERSION="${MIST_VERSION}")
+target_compile_definitions(mist_client_core PUBLIC
+  MIST_CLIENT_VERSION="${MIST_VERSION}"
+  CPPHTTPLIB_OPENSSL_SUPPORT
+)
 
 if(WIN32)
   target_link_libraries(mist_client_core PUBLIC crypt32 iphlpapi ws2_32)

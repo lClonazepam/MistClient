@@ -169,6 +169,16 @@ ApplicationWindow {
             if (mist.connected)
                 app.section = 1
         }
+        function onBoundChanged() {
+            if (mist.bound) {
+                bindDialog.close()
+            } else {
+                Qt.callLater(function() {
+                    bindDialog.open()
+                    totpCode.forceActiveFocus()
+                })
+            }
+        }
     }
 
     RowLayout {
@@ -589,6 +599,7 @@ ApplicationWindow {
                                 Rectangle { width: parent.width; height: 1; color: app.borderColor }
                                 Item { width: 1; height: 26 }
                                 RowLayout {
+                                    visible: !mistMobile
                                     width: parent.width
                                     Text {
                                         text: mist.chinese ? "接收连接" : "Receive a connection"
@@ -598,6 +609,23 @@ ApplicationWindow {
                                     }
                                     Item { Layout.fillWidth: true }
                                     MistButton {
+                                        text: mist.chinese ? "生成一次性密钥" : "Generate one-time key"
+                                        onClicked: mist.generateKey()
+                                    }
+                                }
+                                ColumnLayout {
+                                    visible: mistMobile
+                                    width: parent.width
+                                    spacing: 12
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: mist.chinese ? "接收连接" : "Receive a connection"
+                                        color: app.textPrimary
+                                        font.pixelSize: 16
+                                        font.weight: Font.DemiBold
+                                    }
+                                    MistButton {
+                                        Layout.fillWidth: true
                                         text: mist.chinese ? "生成一次性密钥" : "Generate one-time key"
                                         onClicked: mist.generateKey()
                                     }
@@ -1043,6 +1071,62 @@ ApplicationWindow {
                     }
                 }
 
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: mistMobile ? 64 : 0
+                    visible: mistMobile
+                    color: app.panelBg
+                    Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: app.borderColor }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 6
+                        Repeater {
+                            model: [
+                                { label: mist.chinese ? "中继" : "Relay", icon: "../icons/home.svg" },
+                                { label: mist.chinese ? "会话" : "Chat", icon: "../icons/activity.svg" },
+                                { label: mist.chinese ? "状态" : "Status", icon: "../icons/shield.svg" },
+                                { label: mist.chinese ? "设置" : "Settings", icon: "../icons/settings.svg" }
+                            ]
+                            Button {
+                                required property int index
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                text: modelData.label
+                                font.pixelSize: 10
+                                font.weight: app.section === index ? Font.DemiBold : Font.Medium
+                                background: Rectangle {
+                                    radius: 7
+                                    color: app.section === index ? app.subtleBg : "transparent"
+                                }
+                                contentItem: Column {
+                                    anchors.centerIn: parent
+                                    spacing: 2
+                                    Image {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: 18
+                                        height: 18
+                                        source: Qt.resolvedUrl(modelData.icon)
+                                        opacity: app.section === index ? 1 : 0.72
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: modelData.label
+                                        color: app.section === index ? app.accent : app.textSecondary
+                                        font.pixelSize: 10
+                                        font.weight: app.section === index ? Font.DemiBold : Font.Medium
+                                        horizontalAlignment: Text.AlignHCenter
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                onClicked: app.section = index
+                            }
+                        }
+                    }
+                }
+
                 ParallelAnimation {
                     id: pageEntrance
                     NumberAnimation { target: pageStack; property: "opacity"; from: 0.56; to: 1; duration: 220; easing.type: Easing.OutCubic }
@@ -1127,7 +1211,10 @@ ApplicationWindow {
         modal: true
         focus: true
         closePolicy: mist.bound ? Popup.CloseOnEscape | Popup.CloseOnPressOutside : Popup.NoAutoClose
-        visible: !mist.bound
+        onOpened: {
+            totpCode.text = ""
+            totpCode.forceActiveFocus()
+        }
         padding: 0
         background: Rectangle {
             radius: 8
@@ -1165,7 +1252,8 @@ ApplicationWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 226
                 height: 226
-                source: "image://qr/setup"
+                source: mist.totpQrSource
+                cache: false
                 fillMode: Image.PreserveAspectFit
             }
             Text {
@@ -1184,6 +1272,7 @@ ApplicationWindow {
             }
             MistField {
                 id: totpCode
+                visible: !mist.bound
                 width: parent.width - 68
                 anchors.horizontalCenter: parent.horizontalCenter
                 placeholderText: mist.chinese ? "输入当前 6 位代码" : "Enter current 6-digit code"
@@ -1193,12 +1282,20 @@ ApplicationWindow {
                 onAccepted: mist.confirmTotp(text)
             }
             MistButton {
+                visible: !mist.bound
                 width: parent.width - 68
                 anchors.horizontalCenter: parent.horizontalCenter
                 primary: true
                 enabled: totpCode.text.length === 6 && !mist.busy
                 text: mist.chinese ? "验证并绑定" : "Verify and bind"
                 onClicked: mist.confirmTotp(totpCode.text)
+            }
+            MistButton {
+                visible: mist.bound
+                width: parent.width - 68
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: mist.chinese ? "关闭" : "Close"
+                onClicked: bindDialog.close()
             }
         }
     }
@@ -1522,7 +1619,6 @@ ApplicationWindow {
                     onClicked: {
                         mist.resetTotp()
                         resetDialog.close()
-                        bindDialog.open()
                     }
                 }
             }
@@ -1568,6 +1664,15 @@ ApplicationWindow {
         function onIdentityChanged() {
             if (!mist.reducedMotion && liveIdText)
                 liveIdSwap.restart()
+        }
+    }
+
+    Component.onCompleted: {
+        if (!mist.bound) {
+            Qt.callLater(function() {
+                bindDialog.open()
+                totpCode.forceActiveFocus()
+            })
         }
     }
 }

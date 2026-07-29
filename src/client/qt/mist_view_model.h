@@ -81,6 +81,7 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(QString oneTimeKey READ oneTimeKey NOTIFY oneTimeKeyChanged)
 	Q_PROPERTY(QString totpSecret READ totpSecret NOTIFY boundChanged)
 	Q_PROPERTY(QString totpUri READ totpUri NOTIFY boundChanged)
+	Q_PROPERTY(QString totpQrSource READ totpQrSource NOTIFY boundChanged)
 	Q_PROPERTY(QString toast READ toast NOTIFY toastChanged)
 	Q_PROPERTY(bool fileOfferVisible READ fileOfferVisible NOTIFY fileOfferChanged)
 	Q_PROPERTY(bool fileTransferring READ fileTransferring NOTIFY fileTransferChanged)
@@ -118,6 +119,7 @@ public:
 	QString oneTimeKey() const { return one_time_key_; }
 	QString totpSecret() const;
 	QString totpUri() const;
+	QString totpQrSource() const;
 	QString toast() const { return toast_; }
 	bool fileOfferVisible() const { return !incoming_file_offer_.empty(); }
 	bool fileTransferring() const { return file_transferring_; }
@@ -198,6 +200,7 @@ private:
 	bool bound_ = false;
 	bool keep_chat_ = false;
 	bool busy_ = false;
+	int totp_revision_ = 0;
 	QString live_id_;
 	QString status_text_;
 	QString session_id_;
