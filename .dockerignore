@@ -1,0 +1,6 @@
+.git
+build
+out
+.vs
+node_modules
+*.log

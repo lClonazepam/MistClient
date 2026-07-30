@@ -1,0 +1,50 @@
+name: Linux package
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake libegl-dev libgl-dev libssl-dev ninja-build patchelf pkg-config
+          python -m pip install aqtinstall
+          aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O "$RUNNER_TEMP/Qt"
+
+      - name: Build DEB
+        env:
+          CMAKE_PREFIX_PATH: ${{ runner.temp }}/Qt/6.10.2/gcc_64
+        run: bash packaging/linux/build-deb.sh 0.6.1 "$RUNNER_TEMP/release"
+
+      - name: Verify packaged runtimes
+        run: |
+          dpkg-deb -c "$RUNNER_TEMP/release/mist-desktop_0.6.1_amd64.deb" | grep -q './usr/share/doc/mist-desktop/LICENSE'
+          docker run --rm -v "$RUNNER_TEMP/release:/release:ro" ubuntu:24.04 bash -c '
+            set -e
+            apt-get update >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y /release/mist-desktop_0.6.1_amd64.deb >/dev/null
+            test -s /usr/share/icons/hicolor/256x256/apps/mist.png
+            for app in mist-desktop mist-lite; do
+              set +e
+              QT_QPA_PLATFORM=offscreen MIST_SERVER_URL=http://127.0.0.1:9 timeout 8 "$app"
+              result=$?
+              set -e
+              test "$result" -eq 124
+            done
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIST-Linux-0.6.1
+          path: |
+            ${{ runner.temp }}/release/*.deb
+            ${{ runner.temp }}/release/*.sha256

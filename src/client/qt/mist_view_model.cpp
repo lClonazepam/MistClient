@@ -1,0 +1,895 @@
+#include "mist_view_model.h"
+
+#include <QClipboard>
+#include <QCryptographicHash>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QNetworkReply>
+#include <QPointer>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QWindow>
+#include <QtConcurrent>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <memory>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#include <QtCore/qcoreapplication_platform.h>
+#endif
+
+namespace {
+
+constexpr auto kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
+constexpr qint64 kMaxUpdateBytes = 512LL * 1024 * 1024;
+
+QString updatePlatform() {
+#ifdef Q_OS_WIN
+	return QStringLiteral("windows");
+#elif defined(Q_OS_ANDROID)
+	return QStringLiteral("android");
+#else
+	return QStringLiteral("linux");
+#endif
+}
+
+QString updateFlavor() {
+#ifdef MIST_LITE_DEFAULT_BUILD
+	return QStringLiteral("lite");
+#else
+	return QStringLiteral("full");
+#endif
+}
+
+QString updateManifest(const QString& version, const QString& url, const QString& sha256) {
+	return QStringLiteral("MIST-UPDATE-V1\n%1\n%2\n%3\n%4\n%5")
+		.arg(version, updatePlatform(), updateFlavor(), url, sha256.toLower());
+}
+
+bool trustedUpdateUrl(const QUrl& url) {
+	return url.isValid() && url.scheme() == QStringLiteral("https") &&
+		(url.host() == QStringLiteral("pct.monster") || url.host() == QStringLiteral("www.pct.monster")) &&
+		(url.port(-1) == -1 || url.port() == 443) && url.userInfo().isEmpty() &&
+		url.fragment().isEmpty() && url.path().startsWith(QStringLiteral("/mist-api/updates/"));
+}
+
+QString formatBytes(std::uint64_t bytes) {
+	static const char* units[] = {"B", "KB", "MB", "GB"};
+	double value = static_cast<double>(bytes);
+	int unit = 0;
+	while (value >= 1024.0 && unit < 3) {
+		value /= 1024.0;
+		++unit;
+	}
+	return QStringLiteral("%1 %2").arg(value, 0, unit == 0 ? 'f' : 'f', unit == 0 ? 0 : 1)
+		.arg(QString::fromLatin1(units[unit]));
+}
+
+QString friendlyError(const QString& error, bool chinese) {
+	if (error.startsWith(QStringLiteral("request_failed:"))) {
+		return chinese ? QStringLiteral("无法连接 MIST 服务器，请检查网络或稍后重试")
+			: QStringLiteral("Cannot reach the MIST server. Check the network and try again.");
+	}
+	if (error == QStringLiteral("one_time_key_used")) {
+		return chinese ? QStringLiteral("该密钥已被使用") : QStringLiteral("This key has already been used");
+	}
+	if (error == QStringLiteral("key_invalid_or_expired")) {
+		return chinese ? QStringLiteral("密钥无效或已过期") : QStringLiteral("The key is invalid or expired");
+	}
+	if (error == QStringLiteral("target_offline")) {
+		return chinese ? QStringLiteral("对方当前不在线") : QStringLiteral("The peer is offline");
+	}
+	if (error == QStringLiteral("session_not_found") || error == QStringLiteral("session_expired")) {
+		return chinese ? QStringLiteral("连接请求已超时") : QStringLiteral("Connection request timed out");
+	}
+	return error;
+}
+
+}
+
+MessageListModel::MessageListModel(QObject* parent) : QAbstractListModel(parent) {}
+
+int MessageListModel::rowCount(const QModelIndex& parent) const {
+	return parent.isValid() ? 0 : static_cast<int>(items_.size());
+}
+
+QVariant MessageListModel::data(const QModelIndex& index, int role) const {
+	if (!index.isValid() || index.row() < 0 || index.row() >= rowCount()) return {};
+	const auto& item = items_[static_cast<std::size_t>(index.row())];
+	switch (role) {
+	case TextRole: return item.text;
+	case OutgoingRole: return item.outgoing;
+	case BurnRole: return item.burn;
+	case BurnSecondsRole: return item.burn_seconds;
+	case ReadRole: return item.read;
+	case TimeRole: return item.time;
+	case RevealedRole: return item.revealed;
+	default: return {};
+	}
+}
+
+QHash<int, QByteArray> MessageListModel::roleNames() const {
+	return {{TextRole, "text"}, {OutgoingRole, "outgoing"}, {BurnRole, "burn"},
+		{BurnSecondsRole, "burnSeconds"}, {ReadRole, "read"}, {TimeRole, "time"},
+		{RevealedRole, "revealed"}};
+}
+
+void MessageListModel::append(QString text, bool outgoing, bool burn, int burn_seconds,
+	QString session_id, QString message_id) {
+	const int row = rowCount();
+	beginInsertRows({}, row, row);
+	items_.push_back({std::move(text), QDateTime::currentDateTime().toString("HH:mm"),
+		outgoing, burn, burn_seconds, false, outgoing || !burn,
+		std::move(session_id), std::move(message_id)});
+	endInsertRows();
+	if (burn) emit protectedContentChanged();
+}
+
+void MessageListModel::markLastOutgoingRead() {
+	for (int row = rowCount() - 1; row >= 0; --row) {
+		auto& item = items_[static_cast<std::size_t>(row)];
+		if (!item.outgoing || item.read) continue;
+		item.read = true;
+		emit dataChanged(index(row), index(row), {ReadRole});
+		break;
+	}
+}
+
+void MessageListModel::expire(int row) {
+	if (row < 0 || row >= rowCount()) return;
+	const bool protected_item = items_[static_cast<std::size_t>(row)].burn;
+	beginRemoveRows({}, row, row);
+	items_.erase(items_.begin() + row);
+	endRemoveRows();
+	if (protected_item) emit protectedContentChanged();
+}
+
+void MessageListModel::reveal(int row) {
+	if (row < 0 || row >= rowCount()) return;
+	auto& item = items_[static_cast<std::size_t>(row)];
+	if (!item.burn || item.revealed) return;
+	item.revealed = true;
+	emit dataChanged(index(row), index(row), {RevealedRole});
+	emit burnRevealed(item.session_id, item.message_id);
+}
+
+void MessageListModel::clear() {
+	if (items_.empty()) return;
+	const bool had_protected = hasProtectedContent();
+	beginResetModel();
+	items_.clear();
+	endResetModel();
+	if (had_protected) emit protectedContentChanged();
+}
+
+bool MessageListModel::hasProtectedContent() const {
+	return std::any_of(items_.begin(), items_.end(), [](const Item& item) { return item.burn; });
+}
+
+MistViewModel::MistViewModel(QString server, QObject* parent)
+	: QObject(parent), messages_(this) {
+	connect(&messages_, &MessageListModel::protectedContentChanged,
+		this, &MistViewModel::updateCaptureProtection);
+	connect(&messages_, &MessageListModel::burnRevealed, this,
+		[this](const QString& session, const QString& message) {
+			if (session.isEmpty() || message.isEmpty()) return;
+			runClient([session, message](mist::Client& client) {
+				client.acknowledge_message(session.toStdString(), message.toStdString());
+			});
+		});
+	toast_timer_.setSingleShot(true);
+	connect(&toast_timer_, &QTimer::timeout, this, [this] {
+		toast_.clear();
+		emit toastChanged();
+	});
+	connect(&tick_timer_, &QTimer::timeout, this, &MistViewModel::tick);
+	tick_timer_.start(100);
+
+	try {
+		client_ = std::make_shared<mist::Client>(
+			server.toStdString(),
+			[this](const mist::Json& event) {
+				const auto copy = event;
+				QMetaObject::invokeMethod(this, [this, copy] { handleEvent(copy); }, Qt::QueuedConnection);
+			},
+			[this](const std::string& error) {
+				const QString message = QString::fromStdString(error);
+				QMetaObject::invokeMethod(this, [this, message] {
+					setStatus(chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
+					showToast(friendlyError(message, chinese_));
+				}, Qt::QueuedConnection);
+			});
+		bound_ = client_->totp_binding().confirmed;
+		emit boundChanged();
+		const auto client = client_;
+		futures_.addFuture(QtConcurrent::run([client] { client->start(); }));
+		refreshIdentity();
+		setStatus(bound_ ? QStringLiteral("Connecting") : QStringLiteral("Authenticator required"));
+	}
+	catch (const std::exception& error) {
+		setStatus(QStringLiteral("Client initialization failed"));
+		showToast(QString::fromUtf8(error.what()));
+	}
+}
+
+MistViewModel::~MistViewModel() {
+	if (client_) client_->stop();
+	futures_.waitForFinished();
+}
+
+QString MistViewModel::totpSecret() const {
+	return client_ ? QString::fromStdString(client_->totp_binding().secret_base32) : QString{};
+}
+
+QString MistViewModel::totpUri() const {
+	return client_ ? QString::fromStdString(client_->totp_setup_uri()) : QString{};
+}
+
+QString MistViewModel::totpQrSource() const {
+	return QStringLiteral("image://qr/setup/%1").arg(totp_revision_);
+}
+
+void MistViewModel::setDarkMode(bool value) {
+	if (dark_mode_ == value) return;
+	dark_mode_ = value;
+	emit darkModeChanged();
+}
+
+void MistViewModel::setChinese(bool value) {
+	if (chinese_ == value) return;
+	chinese_ = value;
+	emit chineseChanged();
+	setStatus(online() ? (chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online"))
+		: (chinese_ ? QStringLiteral("正在连接") : QStringLiteral("Connecting")));
+}
+
+void MistViewModel::setReducedMotion(bool value) {
+	if (reduced_motion_ == value) return;
+	reduced_motion_ = value;
+	emit reducedMotionChanged();
+}
+
+void MistViewModel::copyText(const QString& value) {
+	QGuiApplication::clipboard()->setText(value);
+	showToast(chinese_ ? QStringLiteral("已复制") : QStringLiteral("Copied"));
+}
+
+void MistViewModel::rotateIdentity() {
+	runClient([](mist::Client& client) { client.rotate_identity(); });
+}
+
+void MistViewModel::generateKey() {
+	if (!client_) return;
+	setBusy(true);
+	const auto client = client_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard] {
+		try {
+			const auto result = client->generate_key();
+			const QString key = QString::fromStdString(result.value("one_time_key", ""));
+			if (guard) QMetaObject::invokeMethod(guard, [guard, key] {
+				if (!guard) return;
+				guard->one_time_key_ = key;
+				guard->setBusy(false);
+				emit guard->oneTimeKeyChanged();
+				guard->showToast(guard->chinese_ ? QStringLiteral("一次性密钥已生成") : QStringLiteral("One-time key generated"));
+			}, Qt::QueuedConnection);
+		}
+		catch (const std::exception& error) {
+			const QString message = QString::fromUtf8(error.what());
+			if (guard) QMetaObject::invokeMethod(guard, [guard, message] {
+				if (!guard) return;
+				guard->setBusy(false);
+				guard->showToast(message);
+			}, Qt::QueuedConnection);
+		}
+	}));
+}
+
+void MistViewModel::connectTarget(const QString& target, bool keep, int ttlMs, int maxMessages) {
+	const QString value = target.trimmed();
+	if (value.isEmpty()) return;
+	runClient([value, keep, ttlMs, maxMessages](mist::Client& client) {
+		client.request_session(value.toStdString(), keep, ttlMs, maxMessages);
+	});
+	keep_chat_ = keep;
+	peer_id_ = value;
+	emit connectedChanged();
+	setStatus(chinese_ ? QStringLiteral("正在请求连接") : QStringLiteral("Requesting connection"));
+}
+
+void MistViewModel::redeemKey(const QString& key, bool keep, int ttlMs, int maxMessages) {
+	const QString value = key.trimmed();
+	if (value.isEmpty() || !client_) return;
+	setBusy(true);
+	const auto client = client_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, value, keep, ttlMs, maxMessages] {
+		try {
+			const auto redeemed = client->redeem_key(value.toStdString());
+			const std::string target = redeemed.value("identity", mist::Json::object()).value("temp_id", "");
+			if (target.empty()) throw std::runtime_error("redeemed_identity_missing");
+			client->request_session(target, keep, ttlMs, maxMessages);
+			if (guard) QMetaObject::invokeMethod(guard, [guard, target, keep] {
+				if (!guard) return;
+				guard->peer_id_ = QString::fromStdString(target);
+				guard->keep_chat_ = keep;
+				guard->setBusy(false);
+				emit guard->connectedChanged();
+				guard->setStatus(guard->chinese_ ? QStringLiteral("正在请求连接") : QStringLiteral("Requesting connection"));
+			}, Qt::QueuedConnection);
+		}
+		catch (const std::exception& error) {
+			const QString message = QString::fromUtf8(error.what());
+			if (guard) QMetaObject::invokeMethod(guard, [guard, message] {
+				if (!guard) return;
+				guard->setBusy(false);
+				guard->showToast(friendlyError(message, guard->chinese_));
+			}, Qt::QueuedConnection);
+		}
+	}));
+}
+
+void MistViewModel::setComposeBurn(bool enabled) {
+	if (compose_burn_ == enabled) return;
+	compose_burn_ = enabled;
+	updateCaptureProtection();
+}
+
+void MistViewModel::installUpdate() {
+	if (!update_required_ || update_url_.isEmpty() || network_.findChild<QNetworkReply*>()) return;
+	const QUrl url(update_url_);
+	static const QRegularExpression shaPattern(QStringLiteral("^[0-9a-fA-F]{64}$"));
+	const QString manifest = updateManifest(latest_version_, update_url_, update_sha256_);
+	if (!trustedUpdateUrl(url) || !shaPattern.match(update_sha256_).hasMatch() ||
+		!mist::verify_ed25519(kUpdatePublicKey, manifest.toUtf8().toStdString(),
+			update_signature_.toStdString())) {
+		update_status_ = chinese_ ? QStringLiteral("更新签名无效") : QStringLiteral("Update signature is invalid");
+		emit updateChanged();
+		return;
+	}
+#ifdef Q_OS_WIN
+	const QString suffix = QStringLiteral(".exe");
+#elif defined(Q_OS_ANDROID)
+	const QString suffix = QStringLiteral(".apk");
+#else
+	const QString suffix = QStringLiteral(".deb");
+#endif
+	QString safeVersion = latest_version_;
+	safeVersion.replace(QRegularExpression(QStringLiteral("[^0-9A-Za-z._-]")), QStringLiteral("_"));
+	const QString path = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+		.filePath(QStringLiteral("MIST-Update-%1%2").arg(safeVersion, suffix));
+	auto file = std::make_shared<QSaveFile>(path);
+	if (!file->open(QIODevice::WriteOnly)) {
+		update_status_ = chinese_ ? QStringLiteral("无法保存更新") : QStringLiteral("Could not save update");
+		emit updateChanged();
+		return;
+	}
+	auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+	auto received = std::make_shared<qint64>(0);
+	auto writeFailed = std::make_shared<bool>(false);
+	update_status_ = chinese_ ? QStringLiteral("正在下载更新") : QStringLiteral("Downloading update");
+	update_progress_ = 0.0;
+	emit updateChanged();
+	QNetworkRequest request(url);
+	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+	request.setRawHeader("Accept", "application/octet-stream");
+	auto* reply = network_.get(request);
+	auto redirects = std::make_shared<int>(0);
+	connect(reply, &QNetworkReply::redirected, this, [reply, redirects](const QUrl& target) {
+		if (++*redirects > 3 || !trustedUpdateUrl(target)) reply->abort();
+	});
+	connect(reply, &QNetworkReply::downloadProgress, this, [this, reply](qint64 current, qint64 total) {
+		if (current > kMaxUpdateBytes || total > kMaxUpdateBytes) {
+			reply->abort();
+			return;
+		}
+		if (total > 0) update_progress_ = static_cast<double>(current) / static_cast<double>(total);
+		emit updateChanged();
+	});
+	connect(reply, &QIODevice::readyRead, this, [reply, file, hash, received, writeFailed] {
+		const QByteArray data = reply->readAll();
+		*received += data.size();
+		if (*received > kMaxUpdateBytes || file->write(data) != data.size()) {
+			*writeFailed = true;
+			reply->abort();
+			return;
+		}
+		hash->addData(data);
+	});
+	connect(reply, &QNetworkReply::finished, this, [this, reply, file, hash, received, writeFailed, path] {
+		const QByteArray tail = reply->readAll();
+		if (!tail.isEmpty()) {
+			*received += tail.size();
+			if (*received > kMaxUpdateBytes || file->write(tail) != tail.size()) *writeFailed = true;
+			else hash->addData(tail);
+		}
+		const QString error = reply->error() == QNetworkReply::NoError ? QString{} : reply->errorString();
+		reply->deleteLater();
+		if (!error.isEmpty() || *writeFailed || *received <= 0) {
+			file->cancelWriting();
+			update_status_ = chinese_ ? QStringLiteral("更新下载失败") : QStringLiteral("Update download failed");
+			emit updateChanged();
+			return;
+		}
+		const QString actual = QString::fromLatin1(hash->result().toHex());
+		if (update_sha256_.isEmpty() || actual.compare(update_sha256_, Qt::CaseInsensitive) != 0) {
+			file->cancelWriting();
+			update_status_ = chinese_ ? QStringLiteral("更新校验失败") : QStringLiteral("Update verification failed");
+			emit updateChanged();
+			return;
+		}
+		if (!file->commit()) {
+			update_status_ = chinese_ ? QStringLiteral("无法保存更新") : QStringLiteral("Could not save update");
+			emit updateChanged();
+			return;
+		}
+		update_status_ = chinese_ ? QStringLiteral("正在启动安装程序") : QStringLiteral("Starting installer");
+		emit updateChanged();
+#ifdef Q_OS_WIN
+		if (QProcess::startDetached(path, {QStringLiteral("/SILENT"), QStringLiteral("/CLOSEAPPLICATIONS")})) {
+			QCoreApplication::quit();
+		}
+#else
+		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+#endif
+	});
+}
+
+void MistViewModel::acceptIncoming() {
+	const QString session = incoming_session_;
+	if (session.isEmpty()) return;
+	runClient([session](mist::Client& client) { client.answer_session(session.toStdString(), true); });
+	session_id_ = session;
+	peer_id_ = incoming_peer_;
+	incoming_session_.clear();
+	incoming_peer_.clear();
+	emit incomingChanged();
+	emit connectedChanged();
+	emit connectionPulse();
+}
+
+void MistViewModel::declineIncoming() {
+	const QString session = incoming_session_;
+	if (!session.isEmpty()) runClient([session](mist::Client& client) {
+		client.answer_session(session.toStdString(), false);
+	});
+	incoming_session_.clear();
+	incoming_peer_.clear();
+	emit incomingChanged();
+}
+
+void MistViewModel::sendMessage(const QString& text, bool burn, int burnSeconds) {
+	const QString value = text.trimmed();
+	if (value.isEmpty() || session_id_.isEmpty()) return;
+	messages_.append(value, true, burn, burn ? std::max(1, burnSeconds) : 0);
+	emit messagePulse(true);
+	const QString session = session_id_;
+	runClient([session, value, burn, burnSeconds](mist::Client& client) {
+		client.send_message(session.toStdString(), value.toStdString(), burn,
+			burn ? std::max(1, burnSeconds) : 0);
+	});
+}
+
+void MistViewModel::offerFile(const QUrl& fileUrl) {
+	if (!client_ || session_id_.isEmpty()) return;
+	if (!keep_chat_) {
+		showToast(chinese_ ? QStringLiteral("文件提取需要持续加密会话")
+			: QStringLiteral("File transfer requires a persistent session"));
+		return;
+	}
+	const QString path = fileUrl.toLocalFile();
+	if (path.isEmpty()) return;
+	setBusy(true);
+	file_transferring_ = true;
+	file_transfer_progress_ = 0.0;
+	file_transfer_status_ = chinese_ ? QStringLiteral("正在准备加密文件") : QStringLiteral("Preparing encrypted file");
+	emit fileTransferChanged();
+	const auto client = client_;
+	const QString session = session_id_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, session, path] {
+		QString error;
+		QString name;
+		QString size;
+		try {
+			const auto result = client->offer_file(session.toStdString(), path.toUtf8().toStdString());
+			const auto offer = result.at("offer");
+			name = QString::fromStdString(offer.value("name", ""));
+			size = formatBytes(offer.value("size", 0ULL));
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, error, name, size] {
+			if (!guard) return;
+			guard->setBusy(false);
+			guard->file_transferring_ = false;
+			guard->file_transfer_progress_ = error.isEmpty() ? 1.0 : 0.0;
+			guard->file_transfer_status_ = error.isEmpty()
+				? (guard->chinese_ ? QStringLiteral("文件已提供，等待对方提取") : QStringLiteral("File offered to peer"))
+				: error;
+			if (error.isEmpty()) {
+				guard->messages_.append((guard->chinese_ ? QStringLiteral("已提供文件 · ") : QStringLiteral("File offered · ")) +
+					name + QStringLiteral(" · ") + size, true, false, 0);
+				emit guard->messagePulse(true);
+			}
+			else guard->showToast(error);
+			emit guard->fileTransferChanged();
+		}, Qt::QueuedConnection);
+	}));
+}
+
+void MistViewModel::acceptFile(const QUrl& directoryUrl) {
+	if (!client_ || incoming_file_offer_.empty() || incoming_file_session_.isEmpty() || file_transferring_) return;
+	const QString directory = directoryUrl.toLocalFile();
+	if (directory.isEmpty()) return;
+	const auto client = client_;
+	const auto offer = incoming_file_offer_;
+	const QString session = incoming_file_session_;
+	const QString offered_name = file_name_;
+	incoming_file_offer_.clear();
+	incoming_file_session_.clear();
+	file_transferring_ = true;
+	file_transfer_progress_ = 0.0;
+	file_transfer_status_ = chinese_ ? QStringLiteral("正在从对端提取") : QStringLiteral("Downloading from peer");
+	emit fileOfferChanged();
+	emit fileTransferChanged();
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, offer, session, directory, offered_name] {
+		QString error;
+		QString saved_path;
+		try {
+			const auto result = client->download_file(session.toStdString(), offer, directory.toUtf8().toStdString(),
+				[guard](std::uint64_t current, std::uint64_t total) {
+					if (!guard) return;
+					const double value = total == 0 ? 1.0 : static_cast<double>(current) / static_cast<double>(total);
+					QMetaObject::invokeMethod(guard, [guard, value] {
+						if (!guard) return;
+						guard->file_transfer_progress_ = value;
+						emit guard->fileTransferChanged();
+					}, Qt::QueuedConnection);
+				});
+			saved_path = QString::fromStdString(result.value("path", ""));
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, error, saved_path, offered_name] {
+			if (!guard) return;
+			guard->file_transferring_ = false;
+			guard->file_transfer_status_ = error.isEmpty()
+				? (guard->chinese_ ? QStringLiteral("提取完成并通过完整性校验") : QStringLiteral("Download complete and verified"))
+				: error;
+			if (error.isEmpty()) {
+				guard->file_transfer_progress_ = 1.0;
+				guard->messages_.append((guard->chinese_ ? QStringLiteral("已接收文件 · ") : QStringLiteral("File received · ")) +
+					offered_name, false, false, 0);
+				guard->showToast(saved_path);
+				emit guard->fileTransferPulse();
+			}
+			else {
+				guard->file_transfer_progress_ = 0.0;
+				guard->showToast(error);
+			}
+			emit guard->fileTransferChanged();
+		}, Qt::QueuedConnection);
+	}));
+}
+
+void MistViewModel::declineFile() {
+	incoming_file_offer_.clear();
+	incoming_file_session_.clear();
+	file_name_.clear();
+	file_size_text_.clear();
+	emit fileOfferChanged();
+}
+
+void MistViewModel::clearSession() {
+	const QString session = session_id_;
+	if (client_) runClient([session](mist::Client& client) {
+		if (session.isEmpty()) client.clear_local_session();
+		else client.close_session(session.toStdString(), "user_cleared");
+	});
+	session_id_.clear();
+	peer_id_.clear();
+	keep_chat_ = false;
+	messages_.clear();
+	declineFile();
+	emit connectedChanged();
+}
+
+void MistViewModel::emergencyStop() {
+	runClient([](mist::Client& client) { client.emergency_stop(); });
+	live_id_.clear();
+	session_id_.clear();
+	peer_id_.clear();
+	messages_.clear();
+	declineFile();
+	emit identityChanged();
+	emit onlineChanged();
+	emit connectedChanged();
+	setStatus(chinese_ ? QStringLiteral("所有连接已停止") : QStringLiteral("All connections stopped"));
+}
+
+void MistViewModel::confirmTotp(const QString& code) {
+	if (!client_) return;
+	QString value;
+	for (const QChar ch : code.trimmed()) {
+		if (ch.isSpace() || ch == QLatin1Char('-')) continue;
+		const int digit = ch.digitValue();
+		if (digit >= 0 && digit <= 9) {
+			value.append(QChar(QLatin1Char(static_cast<char>('0' + digit))));
+			continue;
+		}
+		showToast(chinese_ ? QStringLiteral("请输入 6 位验证码") : QStringLiteral("Enter a 6-digit code"));
+		return;
+	}
+	if (value.size() != 6) {
+		showToast(chinese_ ? QStringLiteral("请输入 6 位验证码") : QStringLiteral("Enter a 6-digit code"));
+		return;
+	}
+	setBusy(true);
+	const auto client = client_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, value] {
+		bool ok = false;
+		QString error;
+		try {
+			ok = client->confirm_totp_binding(value.toStdString());
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, ok, error] {
+			if (!guard) return;
+			guard->setBusy(false);
+			if (!error.isEmpty()) {
+				guard->showToast(friendlyError(error, guard->chinese_));
+				return;
+			}
+			if (!ok) {
+				guard->showToast(guard->chinese_ ? QStringLiteral("验证码不正确") : QStringLiteral("Incorrect code"));
+				return;
+			}
+			guard->bound_ = true;
+			emit guard->boundChanged();
+			guard->refreshIdentity();
+		}, Qt::QueuedConnection);
+	}));
+}
+
+void MistViewModel::resetTotp() {
+	runClient([](mist::Client& client) { client.reset_totp_binding(); });
+}
+
+void MistViewModel::handleEvent(const mist::Json& event) {
+	const std::string type = event.value("type", "");
+	if (type == "identity_updated") {
+		refreshIdentity();
+		setStatus(chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online"));
+		emit connectionPulse();
+	}
+	else if (type == "totp_confirmed") {
+		bound_ = true;
+		emit boundChanged();
+		refreshIdentity();
+	}
+	else if (type == "totp_binding_required") {
+		++totp_revision_;
+		bound_ = false;
+		live_id_.clear();
+		emit boundChanged();
+		emit identityChanged();
+		emit onlineChanged();
+	}
+	else if (type == "session_offer") {
+		incoming_session_ = QString::fromStdString(event.value("session_id", ""));
+		incoming_peer_ = QString::fromStdString(event.value("from_temp_id", "?"));
+		keep_chat_ = event.value("policy", mist::Json::object()).value("keep_alive", false);
+		emit incomingChanged();
+		emit connectionPulse();
+	}
+	else if (type == "session_accepted" || type == "session_ready") {
+		session_id_ = QString::fromStdString(event.value("session_id", ""));
+		peer_id_ = QString::fromStdString(event.value("peer_temp_id", peer_id_.toStdString()));
+		keep_chat_ = event.value("keep_alive", keep_chat_);
+		emit connectedChanged();
+		emit connectionPulse();
+		setStatus(chinese_ ? QStringLiteral("加密会话已建立") : QStringLiteral("Encrypted session ready"));
+	}
+	else if (type == "message") {
+		const auto payload = event.value("payload", mist::Json::object());
+		if (payload.value("kind", "") == "file_offer") {
+			try {
+				if (!keep_chat_) throw std::runtime_error("file_transfer_requires_persistent_session");
+				mist::validate_file_offer(payload);
+				incoming_file_offer_ = payload;
+				incoming_file_session_ = QString::fromStdString(event.value("session_id", ""));
+				file_name_ = QString::fromStdString(payload.value("name", ""));
+				file_size_text_ = formatBytes(payload.value("size", 0ULL));
+				emit fileOfferChanged();
+				emit fileTransferPulse();
+			}
+			catch (const std::exception& error) {
+				showToast(QString::fromUtf8(error.what()));
+			}
+			const std::string session = event.value("session_id", "");
+			const std::string message = event.value("message_id", "");
+			runClient([session, message](mist::Client& client) { client.acknowledge_message(session, message); });
+			return;
+		}
+		const bool burn = payload.value("burn_after_read", false);
+		const int seconds = payload.value("burn_after_seconds", 0);
+		const QString session = QString::fromStdString(event.value("session_id", ""));
+		const QString message = QString::fromStdString(event.value("message_id", ""));
+		messages_.append(QString::fromStdString(payload.value("text", "")), false, burn, seconds,
+			session, message);
+		emit messagePulse(false);
+		if (!burn) runClient([session, message](mist::Client& client) {
+			client.acknowledge_message(session.toStdString(), message.toStdString());
+		});
+	}
+	else if (type == "message_read") {
+		messages_.markLastOutgoingRead();
+	}
+	else if (type == "session_closed") {
+		const QString closed = QString::fromStdString(event.value("session_id", ""));
+		const std::string reason = event.value("reason", "");
+		if (incoming_file_session_ == closed) declineFile();
+		if (incoming_session_ == closed) {
+			incoming_session_.clear();
+			incoming_peer_.clear();
+			emit incomingChanged();
+			if (reason == "expired") showToast(chinese_ ? QStringLiteral("连接请求已超时") : QStringLiteral("Connection request timed out"));
+		}
+		if (session_id_ == closed) {
+			session_id_.clear();
+			emit connectedChanged();
+			setStatus(chinese_ ? QStringLiteral("会话已结束，记录已保留") : QStringLiteral("Session ended. Messages retained"));
+		}
+		if (reason == "one_shot_complete" || reason == "limit_reached") {
+			showToast(chinese_ ? QStringLiteral("一次性会话已完成") : QStringLiteral("One-shot session complete"));
+		}
+		else if (reason == "peer_outdated") {
+			showToast(chinese_ ? QStringLiteral("对方版本过旧，会话已结束") : QStringLiteral("Peer went offline for a required update"));
+		}
+	}
+	else if (type == "one_time_key_used") {
+		one_time_key_.clear();
+		emit oneTimeKeyChanged();
+		showToast(chinese_ ? QStringLiteral("一次性密钥已被使用") : QStringLiteral("One-time key used"));
+	}
+	else if (type == "peer_update_required") {
+		showToast(chinese_ ? QStringLiteral("对方因必须更新而下线") : QStringLiteral("Peer went offline for a required update"));
+	}
+	else if (type == "update_required") {
+		update_required_ = true;
+		latest_version_ = QString::fromStdString(event.value("latest_version", ""));
+		update_url_ = QString::fromStdString(event.value("update_url", ""));
+		update_sha256_ = QString::fromStdString(event.value("update_sha256", ""));
+		update_signature_ = QString::fromStdString(event.value("update_signature", ""));
+		update_status_ = chinese_ ? QStringLiteral("必须更新后才能继续联网") : QStringLiteral("Update required to reconnect");
+		live_id_.clear();
+		session_id_.clear();
+		emit updateChanged();
+		emit identityChanged();
+		emit onlineChanged();
+		emit connectedChanged();
+	}
+}
+
+void MistViewModel::refreshIdentity() {
+	if (!client_) return;
+	const auto identity = client_->identity();
+	const QString previous = live_id_;
+	live_id_ = QString::fromStdString(identity.temp_id);
+	identity_expires_at_ = identity.expires_at;
+	tick();
+	if (previous != live_id_) emit identityChanged();
+	if (previous.isEmpty() != live_id_.isEmpty()) emit onlineChanged();
+}
+
+void MistViewModel::tick() {
+	if (!client_) return;
+	const auto identity = client_->identity();
+	const QString next = QString::fromStdString(identity.temp_id);
+	if (next != live_id_) {
+		live_id_ = next;
+		identity_expires_at_ = identity.expires_at;
+		emit identityChanged();
+		emit onlineChanged();
+	}
+	const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
+	const qint64 within_window = ((now_ms % 30000) + 30000) % 30000;
+	const double next_progress = 1.0 - static_cast<double>(within_window) / 30000.0;
+	const int next_seconds = static_cast<int>((30000 - within_window + 999) / 1000);
+	if (next_seconds != identity_seconds_ || std::abs(next_progress - identity_progress_) > 0.001) {
+		identity_seconds_ = next_seconds;
+		identity_progress_ = next_progress;
+		emit identityTimingChanged();
+	}
+}
+
+void MistViewModel::updateCaptureProtection() {
+	const bool next = compose_burn_ || messages_.hasProtectedContent();
+	if (capture_protected_ == next) return;
+	capture_protected_ = next;
+	applyCaptureProtection();
+	emit captureProtectedChanged();
+}
+
+void MistViewModel::applyCaptureProtection() {
+#ifdef Q_OS_WIN
+	for (QWindow* window : QGuiApplication::topLevelWindows()) {
+		if (!window) continue;
+		SetWindowDisplayAffinity(reinterpret_cast<HWND>(window->winId()),
+			capture_protected_ ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+	}
+#elif defined(Q_OS_ANDROID)
+	const bool enabled = capture_protected_;
+	QNativeInterface::QAndroidApplication::runOnAndroidMainThread([enabled] {
+		const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+		const QJniObject window = activity.callObjectMethod("getWindow", "()Landroid/view/Window;");
+		if (window.isValid()) {
+			constexpr int secure_flag = 0x00002000;
+			if (enabled) window.callMethod<void>("addFlags", "(I)V", secure_flag);
+			else window.callMethod<void>("clearFlags", "(I)V", secure_flag);
+		}
+		return QVariant{};
+	});
+#endif
+}
+
+void MistViewModel::setBusy(bool value) {
+	if (busy_ == value) return;
+	busy_ = value;
+	emit busyChanged();
+}
+
+void MistViewModel::setStatus(QString value) {
+	if (status_text_ == value) return;
+	status_text_ = std::move(value);
+	emit statusTextChanged();
+}
+
+void MistViewModel::showToast(QString value) {
+	toast_ = std::move(value);
+	emit toastChanged();
+	toast_timer_.start(3200);
+}
+
+void MistViewModel::runClient(std::function<void(mist::Client&)> task) {
+	if (!client_) return;
+	setBusy(true);
+	const auto client = client_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, task = std::move(task)] {
+		QString error;
+		try {
+			task(*client);
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, error] {
+			if (!guard) return;
+			guard->setBusy(false);
+			if (!error.isEmpty()) guard->showToast(friendlyError(error, guard->chinese_));
+		}, Qt::QueuedConnection);
+	}));
+}

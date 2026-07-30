@@ -1,0 +1,758 @@
+#include "mist/client.h"
+
+#include "mist/base64.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <utility>
+
+#include <httplib.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <wincrypt.h>
+#else
+#include <sys/stat.h>
+#endif
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <dirent.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509_vfy.h>
+#include <unistd.h>
+#endif
+
+namespace mist {
+namespace {
+
+#ifndef MIST_CLIENT_VERSION
+#define MIST_CLIENT_VERSION "0.6.1"
+#endif
+
+std::pair<std::string, std::string> split_server_url(const std::string& value) {
+	const auto scheme = value.find("://");
+	const auto path_start = value.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+	std::string origin = path_start == std::string::npos ? value : value.substr(0, path_start);
+	std::string prefix = path_start == std::string::npos ? std::string{} : value.substr(path_start);
+	if (origin.empty() || prefix.find_first_of("?#") != std::string::npos) {
+		throw std::runtime_error("invalid_server_url");
+	}
+	while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
+	if (prefix == "/") prefix.clear();
+	return {std::move(origin), std::move(prefix)};
+}
+
+const char* client_platform() {
+#if defined(_WIN32)
+	return "windows";
+#elif defined(__ANDROID__)
+	return "android";
+#else
+	return "linux";
+#endif
+}
+
+const char* client_flavor() {
+#ifdef MIST_LITE_DEFAULT_BUILD
+	return "lite";
+#else
+	return "full";
+#endif
+}
+
+std::filesystem::path client_auth_path() {
+	const char* home = std::getenv("USERPROFILE");
+	if (!home) home = std::getenv("HOME");
+	return std::filesystem::path(home ? home : ".") / ".mist_client_auth";
+}
+
+std::filesystem::path totp_binding_path() {
+	const char* home = std::getenv("USERPROFILE");
+	if (!home) home = std::getenv("HOME");
+	return std::filesystem::path(home ? home : ".") / ".mist_totp_binding";
+}
+
+std::int64_t systemtimems() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::int64_t systemtimeseconds() {
+	return std::chrono::duration_cast<std::chrono::seconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void log_android_request_failure(const std::string& path, httplib::Error error) {
+#ifdef __ANDROID__
+	__android_log_print(ANDROID_LOG_WARN, "MIST", "request failed: %s: %s",
+		path.c_str(), httplib::to_string(error).c_str());
+#else
+	(void)path;
+	(void)error;
+#endif
+}
+
+#ifdef __ANDROID__
+X509_STORE* create_android_ca_store() {
+	static constexpr const char* kAndroidCaDirs[] = {
+		"/system/etc/security/cacerts",
+		"/apex/com.android.conscrypt/cacerts"
+	};
+	auto* store = X509_STORE_new();
+	if (!store) return nullptr;
+	int loaded = 0;
+	for (const char* dir_path : kAndroidCaDirs) {
+		DIR* dir = opendir(dir_path);
+		if (!dir) continue;
+		while (dirent* entry = readdir(dir)) {
+			if (entry->d_name[0] == '.') continue;
+			const std::string path = std::string(dir_path) + "/" + entry->d_name;
+			BIO* bio = BIO_new_file(path.c_str(), "rb");
+			if (!bio) continue;
+			while (X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) {
+				if (X509_STORE_add_cert(store, cert) == 1) ++loaded;
+				X509_free(cert);
+			}
+			ERR_clear_error();
+			BIO_free(bio);
+		}
+		closedir(dir);
+	}
+	if (loaded == 0) {
+		X509_STORE_free(store);
+		return nullptr;
+	}
+	return store;
+}
+#endif
+
+void configure_http_client(httplib::Client& http, const std::string& origin) {
+#ifdef __ANDROID__
+	if (origin.rfind("https://", 0) != 0) return;
+	if (auto* store = create_android_ca_store()) {
+		http.set_ca_cert_store(store);
+		return;
+	}
+	static constexpr const char* kAndroidCaDirs[] = {
+		"/system/etc/security/cacerts"
+	};
+	for (const char* dir : kAndroidCaDirs) {
+		if (access(dir, R_OK) == 0) {
+			http.set_ca_cert_path(std::string{}, dir);
+			return;
+		}
+	}
+#else
+	(void)http;
+	(void)origin;
+#endif
+}
+
+std::string protect_secret(const std::string& value) {
+#ifdef _WIN32
+	DATA_BLOB input{static_cast<DWORD>(value.size()), reinterpret_cast<BYTE*>(const_cast<char*>(value.data()))};
+	DATA_BLOB output{};
+	if (!CryptProtectData(&input, L"MIST local secret", nullptr, nullptr, nullptr,
+		CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+		throw std::runtime_error("totp_binding_protect_failed");
+	}
+	std::vector<std::uint8_t> bytes(output.pbData, output.pbData + output.cbData);
+	LocalFree(output.pbData);
+	return base64_encode(bytes);
+#else
+	return value;
+#endif
+}
+
+std::string unprotect_secret(const std::string& value) {
+#ifdef _WIN32
+	const auto bytes = base64_decode(value);
+	DATA_BLOB input{static_cast<DWORD>(bytes.size()), const_cast<BYTE*>(bytes.data())};
+	DATA_BLOB output{};
+	if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+		CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+		throw std::runtime_error("totp_binding_unprotect_failed");
+	}
+	std::string plain(reinterpret_cast<char*>(output.pbData), output.cbData);
+	LocalFree(output.pbData);
+	return plain;
+#else
+	return value;
+#endif
+}
+
+std::string load_or_create_client_auth() {
+	const auto path = client_auth_path();
+	if (std::filesystem::exists(path)) {
+		try {
+			std::ifstream input(path, std::ios::binary);
+			const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			const std::string token = unprotect_secret(stored);
+			if (base64_decode(token).size() != 32) throw std::runtime_error("client_auth_invalid");
+			return token;
+		}
+		catch (...) {
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
+	}
+	const std::string token = randombase64url(32);
+	const auto temporary = path.string() + ".tmp";
+	{
+		std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+		if (!output) throw std::runtime_error("client_auth_write_failed");
+		output << protect_secret(token);
+		if (!output.good()) throw std::runtime_error("client_auth_write_failed");
+	}
+	std::error_code error;
+	std::filesystem::rename(temporary, path, error);
+	if (error) {
+		std::filesystem::remove(path, error);
+		std::filesystem::rename(temporary, path, error);
+		if (error) throw std::runtime_error("client_auth_write_failed");
+	}
+#ifndef _WIN32
+	chmod(path.string().c_str(), S_IRUSR | S_IWUSR);
+#endif
+	return token;
+}
+
+std::string client_id_from_auth(const std::string& token) {
+	return "m_" + sha256hex(token);
+}
+
+void save_totp_binding(const TotpBinding& binding) {
+	const Json data{{"prefix", binding.prefix}, {"secret", binding.secret_base32}, {"confirmed", binding.confirmed}};
+	const auto path = totp_binding_path();
+	const auto temp_path = path.string() + ".tmp";
+	const std::string protected_value = protect_secret(data.dump());
+	{
+		std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+		if (!output) throw std::runtime_error("totp_binding_write_failed");
+		output << protected_value;
+		if (!output.good()) throw std::runtime_error("totp_binding_write_failed");
+	}
+	std::error_code error;
+	std::filesystem::rename(temp_path, path, error);
+	if (error) {
+		std::filesystem::remove(path, error);
+		std::filesystem::rename(temp_path, path, error);
+		if (error) throw std::runtime_error("totp_binding_write_failed");
+	}
+#ifndef _WIN32
+	chmod(path.string().c_str(), S_IRUSR | S_IWUSR);
+#endif
+}
+
+TotpBinding load_or_create_totp_binding() {
+	const auto path = totp_binding_path();
+	if (std::filesystem::exists(path)) {
+		try {
+			std::ifstream input(path, std::ios::binary);
+			const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			if (stored.empty()) throw std::runtime_error("totp_binding_empty");
+			const Json data = Json::parse(unprotect_secret(stored));
+			TotpBinding binding{
+				data.at("prefix").get<std::string>(),
+				data.at("secret").get<std::string>(),
+				data.value("confirmed", false)
+			};
+			if (binding.prefix.size() != 4 || base32_decode(binding.secret_base32).size() < 20) {
+				throw std::runtime_error("totp_binding_invalid");
+			}
+			return binding;
+		}
+		catch (...) {
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
+	}
+	TotpBinding binding = create_totp_binding();
+	save_totp_binding(binding);
+	return binding;
+}
+
+}
+
+Client::Client(std::string server, EventHandler on_event, ErrorHandler on_error)
+	: server_(std::move(server)),
+		auth_token_(load_or_create_client_auth()),
+		client_id_(client_id_from_auth(auth_token_)),
+		keypair_(createx25519keypair()),
+		totp_binding_(load_or_create_totp_binding()),
+		on_event_(std::move(on_event)),
+		on_error_(std::move(on_error)) {}
+
+Client::~Client() {
+	stop();
+}
+
+void Client::start() {
+	if (running_) return;
+	stopped_ = false;
+	running_ = true;
+	if (totp_binding_.confirmed) refresh_identity(true);
+	poller_ = std::thread(&Client::poll_loop, this);
+}
+
+void Client::stop() {
+	running_ = false;
+	if (poller_.joinable()) poller_.join();
+	file_transfers_.stop();
+}
+
+Json Client::post_json(const std::string& path, const Json& body) {
+	const auto endpoint = split_server_url(server_);
+	httplib::Client http(endpoint.first);
+	http.set_connection_timeout(5, 0);
+	http.set_read_timeout(10, 0);
+	http.set_write_timeout(10, 0);
+	configure_http_client(http, endpoint.first);
+	const auto response = http.Post(endpoint.second + path,
+		httplib::Headers{{"Authorization", "Bearer " + auth_token_}}, body.dump(), "application/json");
+	if (!response) {
+		log_android_request_failure(path, response.error());
+		throw std::runtime_error("request_failed:" + path + ":" + httplib::to_string(response.error()));
+	}
+	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
+	Json parsed = Json::parse(response->body.empty() ? "{}" : response->body);
+	if (response->status < 200 || response->status >= 300) {
+		throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response->status)));
+	}
+	return parsed;
+}
+
+void Client::refresh_identity(bool rotate) {
+	if (stopped_) return;
+	TotpBinding binding;
+	std::string previous_temp_id;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!totp_binding_.confirmed) return;
+		binding = totp_binding_;
+		previous_temp_id = temp_id_;
+	}
+	const auto seconds = systemtimeseconds();
+	char suffix = 0;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto step = seconds / 30;
+		if (rotate || identity_suffix_ == 0 || identity_step_ != step) {
+			static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+			identity_suffix_ = alphabet[randombytes(1).front() % (sizeof(alphabet) - 1)];
+			identity_step_ = step;
+		}
+		suffix = identity_suffix_;
+	}
+	const std::string proposed_temp_id = totp_identity(binding, seconds, suffix);
+	const Json result = post_json("/identity/refresh", Json{
+		{"client_id", client_id_},
+			{"client_version", MIST_CLIENT_VERSION},
+			{"client_platform", client_platform()},
+			{"client_flavor", client_flavor()},
+			{"public_key", Json{{"alg", "X25519-A256GCM"}, {"key", keypair_.public_key_base64}}},
+			{"temp_id", proposed_temp_id},
+			{"rotate", rotate || proposed_temp_id != previous_temp_id}
+	});
+	bool changed = false;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const std::string next = result["identity"]["temp_id"].get<std::string>();
+		changed = temp_id_ != next;
+		temp_id_ = next;
+		temp_expires_at_ = result["identity"]["expires_at"].get<std::int64_t>();
+	}
+	if (changed) emit_event(Json{
+		{"type", "identity_updated"}, {"temp_id", proposed_temp_id},
+			{"expires_at", result["identity"]["expires_at"]}
+	});
+	update_notified_ = false;
+}
+
+void Client::rotate_identity() {
+	refresh_identity(true);
+}
+
+void Client::emit_update_required() {
+	try {
+		auto policy = post_json("/version/check", Json{
+			{"client_version", MIST_CLIENT_VERSION},
+			{"client_platform", client_platform()},
+			{"client_flavor", client_flavor()}
+		});
+		policy["type"] = "update_required";
+		emit_event(policy);
+	}
+	catch (const std::exception& error) {
+		emit_error(error.what());
+	}
+}
+
+Json Client::generate_key() {
+	return post_json("/key/generate", Json{{"client_id", client_id_}});
+}
+
+Json Client::redeem_key(const std::string& key) {
+	return post_json("/key/redeem", Json{{"one_time_key", key}});
+}
+
+Json Client::request_session(const std::string& target_temp_id, bool keep_alive, int ttl_ms, int max_messages) {
+	if (max_messages <= 0) max_messages = keep_alive ? 20 : 1;
+	if (ttl_ms <= 0) ttl_ms = keep_alive ? 600000 : 120000;
+	return post_json("/session/create", Json{
+		{"client_id", client_id_},
+		{"target_temp_id", target_temp_id},
+		{"preview", Json{{"kind", "text"}, {"size", 0}}},
+		{"policy", Json{
+			{"ttl_ms", ttl_ms},
+			{"max_messages", max_messages},
+			{"keep_alive", keep_alive}
+		}}
+	});
+}
+
+void Client::activate_session_locked(const std::string& session_id, const std::string& peer_temp_id,
+	const Json& peer_public_key, std::int64_t expires_at, int max_messages, bool keep_alive) {
+	ClientSession session;
+	session.id = session_id;
+	session.peer_temp_id = peer_temp_id;
+	session.aes_key = derive_aes_key(keypair_.private_key.get(), peer_public_key.at("key").get<std::string>());
+	session.expires_at = expires_at;
+	session.max_messages = max_messages;
+	session.keep_alive = keep_alive;
+	sessions_[session.id] = std::move(session);
+}
+
+Json Client::answer_session(const std::string& session_id, bool accept) {
+	Json offer;
+	if (accept) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = pending_offers_.find(session_id);
+		if (it == pending_offers_.end()) throw std::runtime_error("unknown_offer");
+		offer = it->second;
+	}
+	const Json result = post_json("/session/accept", Json{
+		{"client_id", client_id_}, {"session_id", session_id}, {"accept", accept}
+	});
+	Json ready;
+	bool emit_ready = false;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		pending_offers_.erase(session_id);
+		if (accept && result.value("status", "") == "active") {
+			const Json peer_key = result.contains("public_key") ? result["public_key"] : offer.value("public_key", Json::object());
+			const std::string peer_temp = result.value("peer_temp_id", offer.value("from_temp_id", ""));
+			const bool keep_alive = result.value("keep_alive",
+				offer.value("policy", Json::object()).value("keep_alive", false));
+			activate_session_locked(
+				session_id,
+				peer_temp,
+				peer_key,
+				result.value("expires_at", 0LL),
+				result.value("max_messages", offer.value("policy", Json::object()).value("max_messages", 1)),
+				keep_alive);
+			ready = result;
+			ready["type"] = "session_ready";
+			ready["session_id"] = session_id;
+			ready["peer_temp_id"] = peer_temp;
+			ready["public_key"] = peer_key;
+			ready["keep_alive"] = keep_alive;
+			emit_ready = true;
+		}
+	}
+	if (emit_ready) emit_event(ready);
+	return result;
+}
+
+Json Client::send_message(const std::string& session_id, const std::string& text,
+	bool burn_after_read, int burn_after_seconds) {
+	ClientSession session;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = sessions_.find(session_id);
+		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
+		session = it->second;
+	}
+	if (burn_after_seconds < 0) burn_after_seconds = 0;
+	if (burn_after_seconds > 3600) burn_after_seconds = 3600;
+	const bool burn = burn_after_read || burn_after_seconds > 0;
+	const Json payload{
+		{"text", text},
+		{"burn_after_read", burn},
+		{"burn_after_seconds", burn_after_seconds},
+		{"copy_disabled", burn},
+		{"created_at", systemtimems()}
+	};
+	Json result = post_json("/session/relay", Json{
+		{"client_id", client_id_},
+		{"session_id", session_id},
+		{"envelope", encrypt_json(session.aes_key, payload)}
+	});
+	if (!session.keep_alive) {
+		try {
+			close_session(session_id, "one_shot_complete");
+		}
+		catch (...) {
+			clear_local_session(session_id);
+		}
+		result["session_closed"] = true;
+		result["close_reason"] = "one_shot_complete";
+		emit_event(Json{
+			{"type", "session_closed"},
+			{"session_id", session_id},
+			{"reason", "one_shot_complete"}
+		});
+	}
+	return result;
+}
+
+Json Client::offer_file(const std::string& session_id, const std::string& file_path) {
+	ClientSession session;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = sessions_.find(session_id);
+		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
+		if (!it->second.keep_alive) throw std::runtime_error("file_transfer_requires_persistent_session");
+		session = it->second;
+	}
+	Json offer = file_transfers_.provide(file_path, session.aes_key, session.expires_at);
+	try {
+		Json payload = offer;
+		payload["created_at"] = systemtimems();
+		Json result = post_json("/session/relay", Json{
+			{"client_id", client_id_},
+			{"session_id", session_id},
+			{"envelope", encrypt_json(session.aes_key, payload)}
+		});
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			session_transfers_[session_id].push_back(offer.at("transfer_id").get<std::string>());
+		}
+		result["offer"] = std::move(offer);
+		return result;
+	}
+	catch (...) {
+		file_transfers_.cancel(offer.value("transfer_id", ""));
+		throw;
+	}
+}
+
+Json Client::download_file(const std::string& session_id, const Json& offer,
+	const std::string& destination_directory, TransferProgress progress) {
+	ClientSession session;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = sessions_.find(session_id);
+		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
+		session = it->second;
+	}
+	return file_transfers_.download(offer, session.aes_key, destination_directory, std::move(progress));
+}
+
+void Client::acknowledge_message(const std::string& session_id, const std::string& message_id) {
+	post_json("/message/read", Json{
+		{"client_id", client_id_}, {"session_id", session_id}, {"message_id", message_id}
+	});
+}
+
+Json Client::close_session(const std::string& session_id, const std::string& reason) {
+	Json result{{"session_id", session_id}, {"status", "closed"}};
+	try {
+		result = post_json("/session/close", Json{
+			{"client_id", client_id_}, {"session_id", session_id}, {"reason", reason}
+		});
+	}
+	catch (...) {
+	}
+	clear_local_session(session_id);
+	return result;
+}
+
+void Client::clear_local_session(const std::string& session_id) {
+	std::vector<std::string> transfers;
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (session_id.empty()) {
+		for (const auto& [id, values] : session_transfers_) transfers.insert(transfers.end(), values.begin(), values.end());
+		pending_offers_.clear();
+		sessions_.clear();
+		session_transfers_.clear();
+		for (const auto& transfer : transfers) file_transfers_.cancel(transfer);
+		return;
+	}
+	const auto transfer_it = session_transfers_.find(session_id);
+	if (transfer_it != session_transfers_.end()) transfers = transfer_it->second;
+	pending_offers_.erase(session_id);
+	sessions_.erase(session_id);
+	session_transfers_.erase(session_id);
+	for (const auto& transfer : transfers) file_transfers_.cancel(transfer);
+}
+
+TotpBinding Client::totp_binding() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	return totp_binding_;
+}
+
+std::string Client::totp_setup_uri() const {
+	return totp_uri(totp_binding());
+}
+
+bool Client::confirm_totp_binding(const std::string& code) {
+	TotpBinding binding;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		binding = totp_binding_;
+	}
+	if (!verify_totp_code(binding.secret_base32, code, systemtimeseconds(), 2)) return false;
+	binding.confirmed = true;
+	save_totp_binding(binding);
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		totp_binding_ = binding;
+	}
+	stopped_ = false;
+	emit_event(Json{{"type", "totp_confirmed"}, {"prefix", binding.prefix}});
+	try {
+		refresh_identity(true);
+	}
+	catch (const std::exception& error) {
+		emit_error(error.what());
+	}
+	return true;
+}
+
+void Client::reset_totp_binding() {
+	try {
+		post_json("/emergency/stop", Json{{"client_id", client_id_}});
+	}
+	catch (...) {
+	}
+	TotpBinding binding = create_totp_binding();
+	save_totp_binding(binding);
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		totp_binding_ = binding;
+		temp_id_.clear();
+	}
+	clear_local_session();
+	file_transfers_.stop();
+	stopped_ = false;
+	emit_event(Json{{"type", "totp_binding_required"}, {"prefix", binding.prefix}});
+}
+
+void Client::emergency_stop() {
+	post_json("/emergency/stop", Json{{"client_id", client_id_}});
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		temp_id_.clear();
+	}
+	clear_local_session();
+	file_transfers_.stop();
+	stopped_ = true;
+}
+
+ClientIdentity Client::identity() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	return ClientIdentity{client_id_, temp_id_, temp_expires_at_};
+}
+
+std::vector<ClientSession> Client::sessions() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	std::vector<ClientSession> result;
+	result.reserve(sessions_.size());
+	for (const auto& [id, session] : sessions_) result.push_back(session);
+	return result;
+}
+
+void Client::emit_event(const Json& event) const {
+	if (on_event_) on_event_(event);
+}
+
+void Client::emit_error(const std::string& error) const {
+	if (on_error_) on_error_(error);
+}
+
+void Client::handle_event(Json event) {
+	const std::string type = event.value("type", "");
+	if (type == "session_offer") {
+		std::lock_guard<std::mutex> lock(mutex_);
+		pending_offers_[event["session_id"].get<std::string>()] = event;
+	}
+	else if (type == "session_accepted" || type == "session_ready") {
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (!sessions_.count(event["session_id"].get<std::string>())) {
+			const bool keep_alive = event.value("keep_alive",
+				event.value("policy", Json::object()).value("keep_alive", false));
+			activate_session_locked(
+				event["session_id"].get<std::string>(),
+				event.value("peer_temp_id", ""),
+				event.at("public_key"),
+				event.value("expires_at", 0LL),
+				event.value("max_messages", 1),
+				keep_alive);
+		}
+	}
+	else if (type == "message") {
+		ClientSession session;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			const auto it = sessions_.find(event["session_id"].get<std::string>());
+			if (it == sessions_.end()) {
+				emit_error("message_for_unknown_session:" + event.value("session_id", ""));
+				return;
+			}
+			session = it->second;
+		}
+		try {
+			event["payload"] = decrypt_json(session.aes_key, event["envelope"]);
+			event.erase("envelope");
+		}
+		catch (const std::exception& error) {
+			emit_error(std::string("message_decrypt_failed:") + error.what());
+			return;
+		}
+		emit_event(event);
+		return;
+	}
+	else if (type == "session_closed") {
+		clear_local_session(event.value("session_id", ""));
+	}
+	else if (type == "session_extended") {
+		std::lock_guard<std::mutex> lock(mutex_);
+		const auto it = sessions_.find(event.value("session_id", ""));
+		if (it != sessions_.end()) {
+			it->second.expires_at = event.value("expires_at", 0LL);
+			it->second.max_messages = event.value("max_messages", 0);
+		}
+	}
+	emit_event(event);
+}
+
+void Client::poll_loop() {
+	while (running_) {
+		try {
+			if (!stopped_) {
+				if (totp_binding().confirmed) {
+					refresh_identity(false);
+					const Json events = post_json("/inbox/poll", Json{{"client_id", client_id_}})["events"];
+					for (auto event : events) handle_event(std::move(event));
+				}
+			}
+		}
+		catch (const std::exception& error) {
+			if (running_ && std::string(error.what()) == "client_update_required") {
+				if (!update_notified_.exchange(true)) emit_update_required();
+			}
+			else if (running_) emit_error(error.what());
+		}
+		for (int i = 0; i < 10 && running_; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+	}
+}
+
+}
