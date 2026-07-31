@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
 		api.wait_until_ready();
 		const auto old_policy = api.post("/version/check", Json{{"client_version", "0.4.0"}});
 		require(old_policy.value("update_required", false), "minimum_version_not_enforced");
-		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.6.1"}});
+		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.6.2"}});
 		require(!current_policy.value("update_required", true), "current_version_rejected");
 
 		const std::string alice_id = api.add_client();
@@ -118,16 +118,16 @@ int main(int argc, char** argv) {
 		const std::string bob_temp_id = mist::totp_identity(bob_totp, current_seconds);
 		api.post("/identity/refresh", Json{
 			{"client_id", "m_" + std::string(64, '0')}, {"public_key", public_key(alice_pair)},
-			{"temp_id", alice_temp_id}, {"client_version", "0.6.1"}
+			{"temp_id", alice_temp_id}, {"client_version", "0.6.2"}
 		}, 401);
 
 		const auto alice_identity = api.post("/identity/refresh", Json{
 			{"client_id", alice_id}, {"public_key", public_key(alice_pair)},
-				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.6.1"}
+				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.6.2"}
 		});
 		const auto bob_identity = api.post("/identity/refresh", Json{
 			{"client_id", bob_id}, {"public_key", public_key(bob_pair)},
-				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.6.1"}
+				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.6.2"}
 		});
 		require(alice_identity["identity"]["temp_id"] == alice_temp_id, "alice_identity_failed");
 
@@ -195,11 +195,11 @@ int main(int argc, char** argv) {
 		auto dave_totp = mist::create_totp_binding();
 		const auto charlie_identity = api.post("/identity/refresh", Json{
 			{"client_id", charlie_id}, {"public_key", public_key(charlie_pair)},
-			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.6.1"}
+			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.6.2"}
 		});
 		const auto dave_identity = api.post("/identity/refresh", Json{
 			{"client_id", dave_id}, {"public_key", public_key(dave_pair)},
-			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.6.1"}
+			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.6.2"}
 		});
 		const auto update_session = api.post("/session/create", Json{
 			{"client_id", charlie_id}, {"target_temp_id", dave_identity["identity"]["temp_id"]},

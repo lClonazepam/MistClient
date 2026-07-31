@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Mist LANGUAGES CXX)
 
-set(MIST_VERSION "0.6.1" CACHE STRING "MIST client and server version")
+set(MIST_VERSION "0.6.2" CACHE STRING "MIST client and server version")
 
 include(CTest)
 
@@ -29,7 +29,7 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(httplib nlohmann_json)
 
-find_package(OpenSSL REQUIRED)
+find_package(OpenSSL 1.1.1 REQUIRED)
 
 add_library(mist_common
   src/common/base64.cpp
@@ -203,7 +203,7 @@ if(MIST_BUILD_QT_UI)
 		QT_ANDROID_APP_NAME "${_mist_android_name}"
 		QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packaging/android/package"
 		QT_ANDROID_VERSION_NAME "${MIST_VERSION}"
-		QT_ANDROID_VERSION_CODE 7
+		QT_ANDROID_VERSION_CODE 8
 		QT_ANDROID_MIN_SDK_VERSION 26
 		QT_ANDROID_TARGET_SDK_VERSION 35
 		QT_ANDROID_PERMISSIONS "android.permission.INTERNET"

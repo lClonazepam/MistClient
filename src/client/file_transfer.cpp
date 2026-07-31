@@ -83,6 +83,7 @@ std::string sha256_file(const std::filesystem::path& path) {
 }
 
 std::vector<std::string> local_ipv4_addresses() {
+	// TODO: Add ICE/STUN/TURN or an encrypted relay fallback; this direct HTTP offer only works on LAN/VPN/reachable IPv4.
 	std::vector<std::string> addresses;
 #ifdef _WIN32
 	ULONG size = 16 * 1024;
@@ -133,6 +134,7 @@ std::filesystem::path available_path(const std::filesystem::path& directory, con
 	const std::filesystem::path requested = directory / std::filesystem::u8path(name);
 	auto requested_part = requested;
 	requested_part += ".part";
+	// Do not be clever and overwrite someone's file. The .part check is the annoying bit that saves real users.
 	if (!std::filesystem::exists(requested) && !std::filesystem::exists(requested_part)) return requested;
 	const auto stem = requested.stem().u8string();
 	const auto extension = requested.extension().u8string();
@@ -162,6 +164,7 @@ Endpoint parse_endpoint(const std::string& value) {
 	const std::uint32_t ipv4 = ntohl(address.s_addr);
 	const std::uint8_t first = static_cast<std::uint8_t>(ipv4 >> 24);
 	const std::uint8_t second = static_cast<std::uint8_t>((ipv4 >> 16) & 0xff);
+	// Loopback/link-local/multicast are rejected on received offers to avoid turning peer fetches into an SSRF gadget.
 	if (first == 0 || first == 127 || (first == 169 && second == 254) || first >= 224 || ipv4 == 0xffffffffU) {
 		throw std::runtime_error("unsafe_transfer_endpoint");
 	}
@@ -396,6 +399,7 @@ Json FileTransferManager::download(const Json& offer, const std::vector<std::uin
 			std::string last_error = "p2p_peer_unreachable";
 			for (std::size_t attempt = 0; attempt < endpoints.size(); ++attempt) {
 				try {
+					// Once one peer address works, keep leaning on it; hotspot/VPN address order can be pure chaos.
 					const std::size_t endpoint_index = preferred_endpoint < endpoints.size()
 						? (preferred_endpoint + attempt) % endpoints.size() : attempt;
 					const auto& endpoint_value = endpoints[endpoint_index];

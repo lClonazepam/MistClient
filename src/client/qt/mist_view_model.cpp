@@ -99,6 +99,14 @@ QString friendlyError(const QString& error, bool chinese) {
 	return error;
 }
 
+void postToGui(QPointer<MistViewModel> guard, std::function<void(MistViewModel&)> task) {
+	if (!guard) return;
+	// Users can close the window mid-request. QPointer keeps the callback from poking a deleted view, thank you Qt.
+	QMetaObject::invokeMethod(guard, [guard, task = std::move(task)]() mutable {
+		if (guard) task(*guard);
+	}, Qt::QueuedConnection);
+}
+
 }
 
 MessageListModel::MessageListModel(QObject* parent) : QAbstractListModel(parent) {}
@@ -200,18 +208,19 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 	tick_timer_.start(100);
 
 	try {
+		QPointer<MistViewModel> guard(this);
 		client_ = std::make_shared<mist::Client>(
 			server.toStdString(),
-			[this](const mist::Json& event) {
+			[guard](const mist::Json& event) {
 				const auto copy = event;
-				QMetaObject::invokeMethod(this, [this, copy] { handleEvent(copy); }, Qt::QueuedConnection);
+				postToGui(guard, [copy](MistViewModel& view) { view.handleEvent(copy); });
 			},
-			[this](const std::string& error) {
+			[guard](const std::string& error) {
 				const QString message = QString::fromStdString(error);
-				QMetaObject::invokeMethod(this, [this, message] {
-					setStatus(chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
-					showToast(friendlyError(message, chinese_));
-				}, Qt::QueuedConnection);
+				postToGui(guard, [message](MistViewModel& view) {
+					view.setStatus(view.chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
+					view.showToast(friendlyError(message, view.chinese_));
+				});
 			});
 		bound_ = client_->totp_binding().confirmed;
 		emit boundChanged();
@@ -278,25 +287,25 @@ void MistViewModel::generateKey() {
 	const auto client = client_;
 	QPointer<MistViewModel> guard(this);
 	futures_.addFuture(QtConcurrent::run([client, guard] {
+		QString message;
+		QString key;
 		try {
 			const auto result = client->generate_key();
-			const QString key = QString::fromStdString(result.value("one_time_key", ""));
-			if (guard) QMetaObject::invokeMethod(guard, [guard, key] {
-				if (!guard) return;
-				guard->one_time_key_ = key;
-				guard->setBusy(false);
-				emit guard->oneTimeKeyChanged();
-				guard->showToast(guard->chinese_ ? QStringLiteral("一次性密钥已生成") : QStringLiteral("One-time key generated"));
-			}, Qt::QueuedConnection);
+			key = QString::fromStdString(result.value("one_time_key", ""));
 		}
 		catch (const std::exception& error) {
-			const QString message = QString::fromUtf8(error.what());
-			if (guard) QMetaObject::invokeMethod(guard, [guard, message] {
-				if (!guard) return;
-				guard->setBusy(false);
-				guard->showToast(message);
-			}, Qt::QueuedConnection);
+			message = QString::fromUtf8(error.what());
 		}
+		postToGui(guard, [message, key](MistViewModel& view) {
+			view.setBusy(false);
+			if (!message.isEmpty()) {
+				view.showToast(friendlyError(message, view.chinese_));
+				return;
+			}
+			view.one_time_key_ = key;
+			emit view.oneTimeKeyChanged();
+			view.showToast(view.chinese_ ? QStringLiteral("一次性密钥已生成") : QStringLiteral("One-time key generated"));
+		});
 	}));
 }
 
@@ -319,28 +328,28 @@ void MistViewModel::redeemKey(const QString& key, bool keep, int ttlMs, int maxM
 	const auto client = client_;
 	QPointer<MistViewModel> guard(this);
 	futures_.addFuture(QtConcurrent::run([client, guard, value, keep, ttlMs, maxMessages] {
+		QString message;
+		std::string target;
 		try {
 			const auto redeemed = client->redeem_key(value.toStdString());
-			const std::string target = redeemed.value("identity", mist::Json::object()).value("temp_id", "");
+			target = redeemed.value("identity", mist::Json::object()).value("temp_id", "");
 			if (target.empty()) throw std::runtime_error("redeemed_identity_missing");
 			client->request_session(target, keep, ttlMs, maxMessages);
-			if (guard) QMetaObject::invokeMethod(guard, [guard, target, keep] {
-				if (!guard) return;
-				guard->peer_id_ = QString::fromStdString(target);
-				guard->keep_chat_ = keep;
-				guard->setBusy(false);
-				emit guard->connectedChanged();
-				guard->setStatus(guard->chinese_ ? QStringLiteral("正在请求连接") : QStringLiteral("Requesting connection"));
-			}, Qt::QueuedConnection);
 		}
 		catch (const std::exception& error) {
-			const QString message = QString::fromUtf8(error.what());
-			if (guard) QMetaObject::invokeMethod(guard, [guard, message] {
-				if (!guard) return;
-				guard->setBusy(false);
-				guard->showToast(friendlyError(message, guard->chinese_));
-			}, Qt::QueuedConnection);
+			message = QString::fromUtf8(error.what());
 		}
+		postToGui(guard, [message, target, keep](MistViewModel& view) {
+			view.setBusy(false);
+			if (!message.isEmpty()) {
+				view.showToast(friendlyError(message, view.chinese_));
+				return;
+			}
+			view.peer_id_ = QString::fromStdString(target);
+			view.keep_chat_ = keep;
+			emit view.connectedChanged();
+			view.setStatus(view.chinese_ ? QStringLiteral("正在请求连接") : QStringLiteral("Requesting connection"));
+		});
 	}));
 }
 
@@ -355,6 +364,7 @@ void MistViewModel::installUpdate() {
 	const QUrl url(update_url_);
 	static const QRegularExpression shaPattern(QStringLiteral("^[0-9a-fA-F]{64}$"));
 	const QString manifest = updateManifest(latest_version_, update_url_, update_sha256_);
+	// Keep updater inputs extremely boring: signed manifest, pct.monster URL, plain hash. Fancy here is how you get owned.
 	if (!trustedUpdateUrl(url) || !shaPattern.match(update_sha256_).hasMatch() ||
 		!mist::verify_ed25519(kUpdatePublicKey, manifest.toUtf8().toStdString(),
 			update_signature_.toStdString())) {
@@ -515,22 +525,21 @@ void MistViewModel::offerFile(const QUrl& fileUrl) {
 		catch (const std::exception& exception) {
 			error = QString::fromUtf8(exception.what());
 		}
-		if (guard) QMetaObject::invokeMethod(guard, [guard, error, name, size] {
-			if (!guard) return;
-			guard->setBusy(false);
-			guard->file_transferring_ = false;
-			guard->file_transfer_progress_ = error.isEmpty() ? 1.0 : 0.0;
-			guard->file_transfer_status_ = error.isEmpty()
-				? (guard->chinese_ ? QStringLiteral("文件已提供，等待对方提取") : QStringLiteral("File offered to peer"))
+		postToGui(guard, [error, name, size](MistViewModel& view) {
+			view.setBusy(false);
+			view.file_transferring_ = false;
+			view.file_transfer_progress_ = error.isEmpty() ? 1.0 : 0.0;
+			view.file_transfer_status_ = error.isEmpty()
+				? (view.chinese_ ? QStringLiteral("文件已提供，等待对方提取") : QStringLiteral("File offered to peer"))
 				: error;
 			if (error.isEmpty()) {
-				guard->messages_.append((guard->chinese_ ? QStringLiteral("已提供文件 · ") : QStringLiteral("File offered · ")) +
+				view.messages_.append((view.chinese_ ? QStringLiteral("已提供文件 · ") : QStringLiteral("File offered · ")) +
 					name + QStringLiteral(" · ") + size, true, false, 0);
-				emit guard->messagePulse(true);
+				emit view.messagePulse(true);
 			}
-			else guard->showToast(error);
-			emit guard->fileTransferChanged();
-		}, Qt::QueuedConnection);
+			else view.showToast(error);
+			emit view.fileTransferChanged();
+		});
 	}));
 }
 
@@ -556,38 +565,35 @@ void MistViewModel::acceptFile(const QUrl& directoryUrl) {
 		try {
 			const auto result = client->download_file(session.toStdString(), offer, directory.toUtf8().toStdString(),
 				[guard](std::uint64_t current, std::uint64_t total) {
-					if (!guard) return;
 					const double value = total == 0 ? 1.0 : static_cast<double>(current) / static_cast<double>(total);
-					QMetaObject::invokeMethod(guard, [guard, value] {
-						if (!guard) return;
-						guard->file_transfer_progress_ = value;
-						emit guard->fileTransferChanged();
-					}, Qt::QueuedConnection);
+					postToGui(guard, [value](MistViewModel& view) {
+						view.file_transfer_progress_ = value;
+						emit view.fileTransferChanged();
+					});
 				});
 			saved_path = QString::fromStdString(result.value("path", ""));
 		}
 		catch (const std::exception& exception) {
 			error = QString::fromUtf8(exception.what());
 		}
-		if (guard) QMetaObject::invokeMethod(guard, [guard, error, saved_path, offered_name] {
-			if (!guard) return;
-			guard->file_transferring_ = false;
-			guard->file_transfer_status_ = error.isEmpty()
-				? (guard->chinese_ ? QStringLiteral("提取完成并通过完整性校验") : QStringLiteral("Download complete and verified"))
+		postToGui(guard, [error, saved_path, offered_name](MistViewModel& view) {
+			view.file_transferring_ = false;
+			view.file_transfer_status_ = error.isEmpty()
+				? (view.chinese_ ? QStringLiteral("提取完成并通过完整性校验") : QStringLiteral("Download complete and verified"))
 				: error;
 			if (error.isEmpty()) {
-				guard->file_transfer_progress_ = 1.0;
-				guard->messages_.append((guard->chinese_ ? QStringLiteral("已接收文件 · ") : QStringLiteral("File received · ")) +
+				view.file_transfer_progress_ = 1.0;
+				view.messages_.append((view.chinese_ ? QStringLiteral("已接收文件 · ") : QStringLiteral("File received · ")) +
 					offered_name, false, false, 0);
-				guard->showToast(saved_path);
-				emit guard->fileTransferPulse();
+				view.showToast(saved_path);
+				emit view.fileTransferPulse();
 			}
 			else {
-				guard->file_transfer_progress_ = 0.0;
-				guard->showToast(error);
+				view.file_transfer_progress_ = 0.0;
+				view.showToast(error);
 			}
-			emit guard->fileTransferChanged();
-		}, Qt::QueuedConnection);
+			emit view.fileTransferChanged();
+		});
 	}));
 }
 
@@ -655,21 +661,20 @@ void MistViewModel::confirmTotp(const QString& code) {
 		catch (const std::exception& exception) {
 			error = QString::fromUtf8(exception.what());
 		}
-		if (guard) QMetaObject::invokeMethod(guard, [guard, ok, error] {
-			if (!guard) return;
-			guard->setBusy(false);
+		postToGui(guard, [ok, error](MistViewModel& view) {
+			view.setBusy(false);
 			if (!error.isEmpty()) {
-				guard->showToast(friendlyError(error, guard->chinese_));
+				view.showToast(friendlyError(error, view.chinese_));
 				return;
 			}
 			if (!ok) {
-				guard->showToast(guard->chinese_ ? QStringLiteral("验证码不正确") : QStringLiteral("Incorrect code"));
+				view.showToast(view.chinese_ ? QStringLiteral("验证码不正确") : QStringLiteral("Incorrect code"));
 				return;
 			}
-			guard->bound_ = true;
-			emit guard->boundChanged();
-			guard->refreshIdentity();
-		}, Qt::QueuedConnection);
+			view.bound_ = true;
+			emit view.boundChanged();
+			view.refreshIdentity();
+		});
 	}));
 }
 
@@ -816,6 +821,7 @@ void MistViewModel::tick() {
 	}
 	const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
 	const qint64 within_window = ((now_ms % 30000) + 30000) % 30000;
+	// TOTP is wall-clock based, so keep this visual tied to wall time too. otherwise it looks haunted after sleep/wake.
 	const double next_progress = 1.0 - static_cast<double>(within_window) / 30000.0;
 	const int next_seconds = static_cast<int>((30000 - within_window + 999) / 1000);
 	if (next_seconds != identity_seconds_ || std::abs(next_progress - identity_progress_) > 0.001) {
@@ -886,10 +892,14 @@ void MistViewModel::runClient(std::function<void(mist::Client&)> task) {
 		catch (const std::exception& exception) {
 			error = QString::fromUtf8(exception.what());
 		}
-		if (guard) QMetaObject::invokeMethod(guard, [guard, error] {
-			if (!guard) return;
-			guard->setBusy(false);
-			if (!error.isEmpty()) guard->showToast(friendlyError(error, guard->chinese_));
-		}, Qt::QueuedConnection);
+		postToGui(guard, [error](MistViewModel& view) {
+			view.setBusy(false);
+			if (error.isEmpty()) return;
+			if (error.startsWith(QStringLiteral("request_failed:"))) {
+				// TODO: Add a persistent offline banner/manual retry when the short toast is still too quiet for real users.
+				view.setStatus(view.chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
+			}
+			view.showToast(friendlyError(error, view.chinese_));
+		});
 	}));
 }

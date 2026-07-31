@@ -243,14 +243,11 @@ void layout_controls(int width, int height) {
 }
 
 void clear_qr_bitmap() {
-	if (app.qr_view) {
-		HBITMAP previous = reinterpret_cast<HBITMAP>(SendMessageW(app.qr_view, STM_SETIMAGE, IMAGE_BITMAP, 0));
-		if (previous && previous != app.qr_bitmap) DeleteObject(previous);
-	}
-	if (app.qr_bitmap) {
-		DeleteObject(app.qr_bitmap);
-		app.qr_bitmap = nullptr;
-	}
+	HBITMAP previous = nullptr;
+	if (app.qr_view) previous = reinterpret_cast<HBITMAP>(SendMessageW(app.qr_view, STM_SETIMAGE, IMAGE_BITMAP, 0));
+	if (previous) DeleteObject(previous);
+	if (app.qr_bitmap && app.qr_bitmap != previous) DeleteObject(app.qr_bitmap);
+	app.qr_bitmap = nullptr;
 }
 
 HBITMAP create_qr_bitmap(int pixel_size) {
@@ -270,7 +267,10 @@ HBITMAP create_qr_bitmap(int pixel_size) {
 
 	void* bits = nullptr;
 	HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-	if (!bitmap || !bits) return nullptr;
+	if (!bitmap || !bits) {
+		if (bitmap) DeleteObject(bitmap);
+		return nullptr;
+	}
 
 	auto* pixels = static_cast<std::uint32_t*>(bits);
 	const std::uint32_t white = 0x00FFFFFF;
@@ -314,8 +314,8 @@ void update_qr_code() {
 	if (!bitmap) return;
 
 	HBITMAP previous = reinterpret_cast<HBITMAP>(SendMessageW(app.qr_view, STM_SETIMAGE, IMAGE_BITMAP, reinterpret_cast<LPARAM>(bitmap)));
-	if (previous && previous != app.qr_bitmap) DeleteObject(previous);
-	if (app.qr_bitmap && app.qr_bitmap != bitmap) DeleteObject(app.qr_bitmap);
+	if (previous) DeleteObject(previous);
+	if (app.qr_bitmap && app.qr_bitmap != previous && app.qr_bitmap != bitmap) DeleteObject(app.qr_bitmap);
 	app.qr_bitmap = bitmap;
 	InvalidateRect(app.qr_view, nullptr, TRUE);
 	UpdateWindow(app.qr_view);

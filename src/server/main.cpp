@@ -30,6 +30,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
+constexpr int kMaxJsonDepth = 32;
 
 struct Config {
 	std::string host = "0.0.0.0";
@@ -97,6 +98,8 @@ struct Session {
 };
 
 struct ServerState {
+	// TODO: Break up this祖传大锁 before HA/multi-instance: rate buckets, identities, sessions, and inboxes need separate locks or external state.
+	// TODO: Persist identities, one-time keys, and resumable session metadata before claiming crash-safe transfers.
 	std::mutex mutex;
 	std::unordered_map<std::string, Identity> identities;
 	std::unordered_map<std::string, TempRoute> temp_routes;
@@ -114,7 +117,8 @@ TimePoint now() {
 	return Clock::now();
 }
 
-std::int64_t unix_ms(TimePoint point) {
+std::int64_t steady_deadline_unix_ms(TimePoint point) {
+	// Deadlines live on steady_clock so NTP cannot stretch TTLs; API timestamps are wall-clock display hints only.
 	const auto delta = std::chrono::duration_cast<std::chrono::milliseconds>(point - Clock::now()).count();
 	const auto system_now = std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::system_clock::now().time_since_epoch()).count();
@@ -198,6 +202,21 @@ void respond(httplib::Response& res, int status, const Json& body) {
 	res.set_content(body.dump(), "application/json; charset=utf-8");
 }
 
+struct JsonDepthError final : public std::runtime_error {
+	JsonDepthError() : std::runtime_error("json_too_deep") {}
+};
+
+Json parse_limited_json(const std::string& body) {
+	// nlohmann/json is fine, but it will still walk a nesting bomb if we let it. Cap it here, idon't need that drama.
+	return Json::parse(body, [](int depth, Json::parse_event_t event, Json&) {
+		if ((event == Json::parse_event_t::object_start || event == Json::parse_event_t::array_start) &&
+			depth > kMaxJsonDepth) {
+			throw JsonDepthError();
+		}
+		return true;
+	});
+}
+
 std::optional<Json> parse_body(const httplib::Request& req, httplib::Response& res) {
 	try {
 		if (req.body.size() > config.max_payload_bytes + 65536) {
@@ -205,7 +224,11 @@ std::optional<Json> parse_body(const httplib::Request& req, httplib::Response& r
 			return std::nullopt;
 		}
 		if (req.body.empty()) return Json::object();
-		return Json::parse(req.body);
+		return parse_limited_json(req.body);
+	}
+	catch (const JsonDepthError&) {
+		respond(res, 400, error_json("json_too_deep"));
+		return std::nullopt;
 	}
 	catch (...) {
 		respond(res, 400, error_json("invalid_json"));
@@ -226,6 +249,7 @@ bool rate_limit(const httplib::Request& req, httplib::Response& res,
 	const auto t = now();
 	std::lock_guard<std::mutex> lock(state.mutex);
 	if (state.rate.size() > 8192) {
+		// Sweep before rejecting. Old buckets piling up is boring; false 429s are worse.
 		for (auto it = state.rate.begin(); it != state.rate.end();) {
 			if (it->second.second <= t) it = state.rate.erase(it);
 			else ++it;
@@ -275,7 +299,7 @@ bool authenticate(const httplib::Request& req, const Json& body, httplib::Respon
 
 void push_event_locked(const std::string& client_id, Json event) {
 	auto& inbox = state.inboxes[client_id];
-	event["server_time"] = unix_ms(now());
+	event["server_time"] = steady_deadline_unix_ms(now());
 	inbox.push_back(std::move(event));
 	while (inbox.size() > config.max_inbox_events) inbox.pop_front();
 }
@@ -310,7 +334,7 @@ Json identity_public(const Identity& identity) {
 		{"client_id", identity.client_id},
 			{"temp_id", identity.temp_id},
 			{"public_key", identity.public_key},
-			{"expires_at", unix_ms(identity.expires_at)}
+			{"expires_at", steady_deadline_unix_ms(identity.expires_at)}
 	};
 }
 
@@ -376,6 +400,7 @@ Json refresh_identity(const Json& body) {
 	}
 	if (existing != state.identities.end() && existing->second.temp_id != next_temp_id) {
 		auto route_it = state.temp_routes.find(existing->second.temp_id);
+		// Keep the old temp id warm for a tiny grace window, because packets and UI timers are not perfectly polite.
 		if (route_it != state.temp_routes.end()) route_it->second.expires_at = t + config.temp_grace_ttl;
 	}
 
@@ -392,7 +417,7 @@ Json generate_key(const Json& body) {
 	const std::string key = makeonetimekey();
 	const auto expires = now() + config.key_ttl;
 	state.one_time_keys[mist::sha256hex(key)] = OneTimeKey{client_id, expires};
-	return Json{{"one_time_key", key}, {"expires_at", unix_ms(expires)}};
+	return Json{{"one_time_key", key}, {"expires_at", steady_deadline_unix_ms(expires)}};
 }
 
 Json redeem_key(const Json& body) {
@@ -512,7 +537,7 @@ Json accept_session(const Json& body) {
 		{"session_id", session.id},
 		{"peer_temp_id", target.temp_id},
 		{"public_key", target.public_key},
-		{"expires_at", unix_ms(session.expires_at)},
+		{"expires_at", steady_deadline_unix_ms(session.expires_at)},
 		{"max_messages", session.max_messages},
 		{"keep_alive", session.keep_alive}
 	});
@@ -521,7 +546,7 @@ Json accept_session(const Json& body) {
 		{"session_id", session.id},
 		{"peer_temp_id", initiator.temp_id},
 		{"public_key", initiator.public_key},
-		{"expires_at", unix_ms(session.expires_at)},
+		{"expires_at", steady_deadline_unix_ms(session.expires_at)},
 		{"max_messages", session.max_messages},
 		{"keep_alive", session.keep_alive}
 	});
@@ -530,7 +555,7 @@ Json accept_session(const Json& body) {
 		{"status", "active"},
 		{"peer_temp_id", initiator.temp_id},
 		{"public_key", initiator.public_key},
-		{"expires_at", unix_ms(session.expires_at)},
+		{"expires_at", steady_deadline_unix_ms(session.expires_at)},
 		{"max_messages", session.max_messages},
 		{"keep_alive", session.keep_alive}
 	};
@@ -572,7 +597,7 @@ void maybe_warn_locked(const Session& session) {
 			{"type", "session_warning"},
 				{"session_id", session.id},
 				{"remaining_messages", remaining},
-				{"expires_at", unix_ms(session.expires_at)}
+				{"expires_at", steady_deadline_unix_ms(session.expires_at)}
 		});
 	}
 }
@@ -647,11 +672,11 @@ Json extend_session(const Json& body) {
 		push_event_locked(participant, Json{
 			{"type", "session_extended"},
 				{"session_id", session_id},
-				{"expires_at", unix_ms(session.expires_at)},
+				{"expires_at", steady_deadline_unix_ms(session.expires_at)},
 				{"max_messages", session.max_messages}
 		});
 	}
-	return Json{{"session_id", session_id}, {"expires_at", unix_ms(session.expires_at)}, {"max_messages", session.max_messages}};
+	return Json{{"session_id", session_id}, {"expires_at", steady_deadline_unix_ms(session.expires_at)}, {"max_messages", session.max_messages}};
 }
 
 Json close_session(const Json& body) {

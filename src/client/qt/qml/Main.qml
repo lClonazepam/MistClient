@@ -6,6 +6,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import "components"
 
+// TODO: Split Full/Lite into separate QML roots once Lite grows past this manageable祖传分支.
 ApplicationWindow {
     id: app
 
