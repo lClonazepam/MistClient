@@ -16,6 +16,7 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QWindow>
 #include <QtConcurrent>
@@ -99,6 +100,36 @@ QString proxyUrl(const QNetworkProxy& proxy) {
 	return QString::fromUtf8(url.toEncoded());
 }
 
+QString normalizeHttpProxyEndpoint(QString endpoint) {
+	endpoint = endpoint.trimmed();
+	if (endpoint.isEmpty()) return {};
+	if (endpoint.contains(QLatin1Char('='))) {
+		for (const QString& raw_part : endpoint.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+			const QString part = raw_part.trimmed();
+			const int equals = part.indexOf(QLatin1Char('='));
+			if (equals <= 0) continue;
+			const QString key = part.left(equals).trimmed().toLower();
+			const QString value = part.mid(equals + 1).trimmed();
+			if ((key == QStringLiteral("https") || key == QStringLiteral("http")) && !value.isEmpty()) {
+				return normalizeHttpProxyEndpoint(value);
+			}
+		}
+		return {};
+	}
+	if (!endpoint.contains(QStringLiteral("://"))) endpoint.prepend(QStringLiteral("http://"));
+	const QUrl url(endpoint);
+	if (!url.isValid() || url.host().isEmpty() || url.port() <= 0) return {};
+	QUrl normalized;
+	normalized.setScheme(QStringLiteral("http"));
+	normalized.setHost(url.host());
+	normalized.setPort(url.port());
+	if (!url.userName().isEmpty()) {
+		normalized.setUserName(url.userName());
+		normalized.setPassword(url.password());
+	}
+	return QString::fromUtf8(normalized.toEncoded());
+}
+
 NetworkPrivacyProbe detectNetworkPrivacy() {
 	const QNetworkProxyQuery query(QUrl(QStringLiteral("https://pct.monster/")));
 	for (const QNetworkProxy& proxy : QNetworkProxyFactory::systemProxyForQuery(query)) {
@@ -115,6 +146,7 @@ NetworkPrivacyProbe detectNetworkPrivacy() {
 
 	const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
 	const QStringList proxy_keys = {
+		QStringLiteral("MIST_PROXY_URL"), QStringLiteral("MIST_SYSTEM_PROXY_URL"),
 		QStringLiteral("HTTPS_PROXY"), QStringLiteral("HTTP_PROXY"), QStringLiteral("ALL_PROXY"),
 		QStringLiteral("https_proxy"), QStringLiteral("http_proxy"), QStringLiteral("all_proxy")
 	};
@@ -125,6 +157,36 @@ NetworkPrivacyProbe detectNetworkPrivacy() {
 			QStringLiteral("Proxy environment variable detected: %1").arg(key),
 			{}};
 	}
+
+#ifdef Q_OS_WIN
+	QSettings internet_settings(
+		QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"),
+		QSettings::NativeFormat);
+	if (internet_settings.value(QStringLiteral("ProxyEnable")).toInt() != 0) {
+		const QString raw_proxy = internet_settings.value(QStringLiteral("ProxyServer")).toString();
+		const QString url = normalizeHttpProxyEndpoint(raw_proxy);
+		if (!url.isEmpty()) {
+			const QUrl parsed(url);
+			const QString endpoint = QStringLiteral("%1:%2").arg(parsed.host()).arg(parsed.port());
+			return {true,
+				QStringLiteral("已检测到 Windows 系统代理：%1").arg(endpoint),
+				QStringLiteral("Windows system proxy detected: %1").arg(endpoint),
+				url};
+		}
+		if (!raw_proxy.trimmed().isEmpty()) {
+			return {true,
+				QStringLiteral("已检测到 Windows 系统代理配置。"),
+				QStringLiteral("Windows system proxy configuration detected."),
+				{}};
+		}
+	}
+	if (!internet_settings.value(QStringLiteral("AutoConfigURL")).toString().trimmed().isEmpty()) {
+		return {true,
+			QStringLiteral("已检测到 Windows 自动代理配置。"),
+			QStringLiteral("Windows automatic proxy configuration detected."),
+			{}};
+	}
+#endif
 
 	const QStringList vpn_markers = {
 		QStringLiteral("vpn"), QStringLiteral("tun"), QStringLiteral("tap"), QStringLiteral("wintun"),
@@ -374,16 +436,23 @@ void MistViewModel::rotateIdentity() {
 	runClient([](mist::Client& client) { client.rotate_identity(); });
 }
 
-void MistViewModel::generateKey() {
+void MistViewModel::setReceivePolicy(bool keep, int ttlMs, int maxMessages) {
+	if (!client_) return;
+	runClient([keep, ttlMs, maxMessages](mist::Client& client) {
+		client.publish_receive_policy(keep, ttlMs, maxMessages);
+	});
+}
+
+void MistViewModel::generateKey(bool keep, int ttlMs, int maxMessages) {
 	if (!client_) return;
 	setBusy(true);
 	const auto client = client_;
 	QPointer<MistViewModel> guard(this);
-	futures_.addFuture(QtConcurrent::run([client, guard] {
+	futures_.addFuture(QtConcurrent::run([client, guard, keep, ttlMs, maxMessages] {
 		QString message;
 		QString key;
 		try {
-			const auto result = client->generate_key();
+			const auto result = client->generate_key(keep, ttlMs, maxMessages);
 			key = QString::fromStdString(result.value("one_time_key", ""));
 		}
 		catch (const std::exception& error) {
@@ -408,7 +477,7 @@ void MistViewModel::connectTarget(const QString& target, bool keep, int ttlMs, i
 	runClient([value, keep, ttlMs, maxMessages](mist::Client& client) {
 		client.request_session(value.toStdString(), keep, ttlMs, maxMessages);
 	});
-	keep_chat_ = keep;
+	keep_chat_ = false;
 	peer_id_ = value;
 	emit connectedChanged();
 	setStatus(chinese_ ? QStringLiteral("正在请求连接") : QStringLiteral("Requesting connection"));
@@ -432,14 +501,14 @@ void MistViewModel::redeemKey(const QString& key, bool keep, int ttlMs, int maxM
 		catch (const std::exception& error) {
 			message = QString::fromUtf8(error.what());
 		}
-		postToGui(guard, [message, target, keep](MistViewModel& view) {
+		postToGui(guard, [message, target](MistViewModel& view) {
 			view.setBusy(false);
 			if (!message.isEmpty()) {
 				view.showToast(friendlyError(message, view.chinese_));
 				return;
 			}
 			view.peer_id_ = QString::fromStdString(target);
-			view.keep_chat_ = keep;
+			view.keep_chat_ = false;
 			emit view.connectedChanged();
 			view.setStatus(view.chinese_ ? QStringLiteral("正在请求连接") : QStringLiteral("Requesting connection"));
 		});

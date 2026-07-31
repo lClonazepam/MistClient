@@ -66,11 +66,18 @@ struct Config {
 	std::string android_lite_update_file;
 };
 
+struct SessionPolicy {
+	std::chrono::milliseconds ttl{120000};
+	std::size_t max_messages = 1;
+	bool keep_alive = false;
+};
+
 struct Identity {
 	std::string client_id;
 	std::string temp_id;
 	Json public_key;
 	TimePoint expires_at;
+	SessionPolicy session_policy;
 };
 
 struct TempRoute {
@@ -81,6 +88,7 @@ struct TempRoute {
 struct OneTimeKey {
 	std::string client_id;
 	TimePoint expires_at;
+	SessionPolicy session_policy;
 };
 
 struct Session {
@@ -329,12 +337,15 @@ void force_client_offline_locked(const std::string& client_id) {
 	state.identities.erase(client_id);
 }
 
+Json policy_public(const SessionPolicy& policy);
+
 Json identity_public(const Identity& identity) {
 	return Json{
 		{"client_id", identity.client_id},
 			{"temp_id", identity.temp_id},
 			{"public_key", identity.public_key},
-			{"expires_at", steady_deadline_unix_ms(identity.expires_at)}
+			{"expires_at", steady_deadline_unix_ms(identity.expires_at)},
+			{"policy", policy_public(identity.session_policy)}
 	};
 }
 
@@ -359,6 +370,35 @@ Identity* find_identity_by_temp_locked(const std::string& temp_id) {
 		return nullptr;
 	}
 	return &id_it->second;
+}
+
+SessionPolicy session_policy(const Json& body) {
+	const Json policy = body.value("policy", Json::object());
+	SessionPolicy result;
+	result.keep_alive = policy.value("keep_alive", false);
+	const int default_ttl = result.keep_alive
+		? static_cast<int>(config.default_session_ttl.count())
+		: 120000;
+	const int default_messages = result.keep_alive ? 20 : 1;
+	const auto ttl_ms = std::clamp(
+		policy.value("ttl_ms", default_ttl),
+		result.keep_alive ? 60000 : 10000,
+		static_cast<int>(config.max_session_ttl.count()));
+	const auto max_messages = std::clamp(
+		policy.value("max_messages", default_messages),
+		1,
+		static_cast<int>(config.max_messages));
+	result.ttl = std::chrono::milliseconds(ttl_ms);
+	result.max_messages = static_cast<std::size_t>(max_messages);
+	return result;
+}
+
+Json policy_public(const SessionPolicy& policy) {
+	return Json{
+		{"ttl_ms", policy.ttl.count()},
+		{"max_messages", policy.max_messages},
+		{"keep_alive", policy.keep_alive}
+	};
 }
 
 Json refresh_identity(const Json& body) {
@@ -404,7 +444,7 @@ Json refresh_identity(const Json& body) {
 		if (route_it != state.temp_routes.end()) route_it->second.expires_at = t + config.temp_grace_ttl;
 	}
 
-	Identity identity{client_id, next_temp_id, public_key, t + config.identity_ttl};
+	Identity identity{client_id, next_temp_id, public_key, t + config.identity_ttl, session_policy(body)};
 	state.identities[client_id] = identity;
 	state.temp_routes[next_temp_id] = TempRoute{client_id, identity.expires_at};
 	return Json{{"identity", identity_public(state.identities.at(client_id))}};
@@ -413,11 +453,16 @@ Json refresh_identity(const Json& body) {
 Json generate_key(const Json& body) {
 	const std::string client_id = body.value("client_id", "");
 	std::lock_guard<std::mutex> lock(state.mutex);
-	require_identity_locked(client_id);
+	Identity& identity = require_identity_locked(client_id);
 	const std::string key = makeonetimekey();
 	const auto expires = now() + config.key_ttl;
-	state.one_time_keys[mist::sha256hex(key)] = OneTimeKey{client_id, expires};
-	return Json{{"one_time_key", key}, {"expires_at", steady_deadline_unix_ms(expires)}};
+	identity.session_policy = session_policy(body);
+	state.one_time_keys[mist::sha256hex(key)] = OneTimeKey{client_id, expires, identity.session_policy};
+	return Json{
+		{"one_time_key", key},
+		{"expires_at", steady_deadline_unix_ms(expires)},
+		{"policy", policy_public(identity.session_policy)}
+	};
 }
 
 Json redeem_key(const Json& body) {
@@ -439,37 +484,12 @@ Json redeem_key(const Json& body) {
 	}
 	const std::string client_id = it->second.client_id;
 	const auto expires_at = it->second.expires_at;
+	const auto policy = it->second.session_policy;
 	state.one_time_keys.erase(it);
-	state.used_one_time_keys[hashed] = OneTimeKey{client_id, expires_at};
+	state.used_one_time_keys[hashed] = OneTimeKey{client_id, expires_at, policy};
 	push_event_locked(client_id, Json{{"type", "one_time_key_used"}});
-	return Json{{"identity", identity_public(require_identity_locked(client_id))}};
-}
-
-struct SessionPolicy {
-	std::chrono::milliseconds ttl{600000};
-	std::size_t max_messages = 1;
-	bool keep_alive = false;
-};
-
-SessionPolicy session_policy(const Json& body) {
-	const Json policy = body.value("policy", Json::object());
-	SessionPolicy result;
-	result.keep_alive = policy.value("keep_alive", false);
-	const int default_ttl = result.keep_alive
-		? static_cast<int>(config.default_session_ttl.count())
-		: 120000;
-	const int default_messages = result.keep_alive ? 20 : 1;
-	const auto ttl_ms = std::clamp(
-		policy.value("ttl_ms", default_ttl),
-		result.keep_alive ? 60000 : 10000,
-		static_cast<int>(config.max_session_ttl.count()));
-	const auto max_messages = std::clamp(
-		policy.value("max_messages", default_messages),
-		1,
-		static_cast<int>(config.max_messages));
-	result.ttl = std::chrono::milliseconds(ttl_ms);
-	result.max_messages = static_cast<std::size_t>(max_messages);
-	return result;
+	Identity& identity = require_identity_locked(client_id);
+	return Json{{"identity", identity_public(identity)}, {"policy", policy_public(identity.session_policy)}};
 }
 
 Json create_session(const Json& body) {
@@ -483,7 +503,7 @@ Json create_session(const Json& body) {
 	if (!target) throw std::runtime_error("target_offline");
 	if (target->client_id == initiator.client_id) throw std::runtime_error("target_self");
 
-	const auto policy = session_policy(body);
+	const auto policy = target->session_policy;
 	Session session;
 	session.id = makesessionid();
 	session.initiator_client_id = initiator.client_id;
@@ -501,11 +521,7 @@ Json create_session(const Json& body) {
 		{"from_temp_id", initiator.temp_id},
 		{"public_key", initiator.public_key},
 		{"preview", session.preview},
-		{"policy", Json{
-			{"ttl_ms", policy.ttl.count()},
-			{"max_messages", policy.max_messages},
-			{"keep_alive", policy.keep_alive}
-		}}
+		{"policy", policy_public(policy)}
 	});
 
 	return Json{{"session_id", session.id}, {"status", "pending"}, {"target_public_key", target->public_key}};
@@ -621,6 +637,9 @@ Json relay_message(const Json& body) {
 	std::lock_guard<std::mutex> lock(state.mutex);
 	Session& session = require_active_session_locked(session_id);
 	const std::string peer = peer_for_locked(session, client_id);
+	if (!session.keep_alive && client_id != session.initiator_client_id) {
+		throw std::runtime_error("one_shot_sender_only");
+	}
 	require_identity_locked(peer);
 	session.message_count += 1;
 	const std::string message_id = mist::randombase64url(12);
@@ -659,10 +678,11 @@ Json read_receipt(const Json& body) {
 Json extend_session(const Json& body) {
 	const std::string client_id = body.value("client_id", "");
 	const std::string session_id = body.value("session_id", "");
-	const auto policy = session_policy(body);
 	std::lock_guard<std::mutex> lock(state.mutex);
 	Session& session = require_active_session_locked(session_id);
 	peer_for_locked(session, client_id);
+	if (client_id != session.target_client_id) throw std::runtime_error("not_policy_owner");
+	const auto policy = require_identity_locked(session.target_client_id).session_policy;
 	const auto hard_max = session.created_at + config.max_session_ttl;
 	session.expires_at = std::min(hard_max, now() + policy.ttl);
 	session.max_messages = std::min(config.max_messages, std::max(session.max_messages, policy.max_messages));

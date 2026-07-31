@@ -183,6 +183,77 @@ int main(int argc, char** argv) {
 		const auto alice_receipt_events = api.post("/inbox/poll", Json{{"client_id", alice_id}})["events"];
 		require(has_event(alice_receipt_events, "message_read"), "final_read_receipt_missing");
 
+		const auto persistent_key_result = api.post("/key/generate", Json{
+			{"client_id", bob_id},
+			{"policy", Json{{"keep_alive", true}, {"ttl_ms", 600000}, {"max_messages", 20}}}
+		});
+		const auto persistent_redeemed = api.post("/key/redeem", Json{
+			{"one_time_key", persistent_key_result["one_time_key"]}
+		});
+		const auto receiver_policy_session = api.post("/session/create", Json{
+			{"client_id", alice_id},
+			{"target_temp_id", persistent_redeemed["identity"]["temp_id"]},
+			{"policy", Json{{"keep_alive", false}, {"ttl_ms", 120000}, {"max_messages", 1}}}
+		});
+		const std::string receiver_policy_session_id = receiver_policy_session["session_id"].get<std::string>();
+		const auto receiver_policy_offer_events = api.post("/inbox/poll", Json{{"client_id", bob_id}})["events"];
+		const auto receiver_policy_offer = event_of_type(receiver_policy_offer_events, "session_offer");
+		require(receiver_policy_offer["policy"].value("keep_alive", false), "receiver_policy_offer_keep_missing");
+		require(receiver_policy_offer["policy"].value("max_messages", 0) == 20, "receiver_policy_offer_messages_wrong");
+		const auto receiver_policy_accept = api.post("/session/accept", Json{
+			{"client_id", bob_id}, {"session_id", receiver_policy_session_id}, {"accept", true}
+		});
+		require(receiver_policy_accept.value("keep_alive", false), "receiver_policy_accept_keep_missing");
+		const auto receiver_policy_alice_events = api.post("/inbox/poll", Json{{"client_id", alice_id}})["events"];
+		const auto receiver_policy_accepted = event_of_type(receiver_policy_alice_events, "session_accepted");
+		require(receiver_policy_accepted.value("keep_alive", false), "receiver_policy_sender_keep_missing");
+		const auto receiver_policy_key = mist::derive_aes_key(alice_pair.private_key.get(), receiver_policy_accepted["public_key"]["key"]);
+		api.post("/session/relay", Json{
+			{"client_id", alice_id}, {"session_id", receiver_policy_session_id},
+			{"envelope", mist::encrypt_json(receiver_policy_key, Json{{"text", "first"}})}
+		});
+		api.post("/session/relay", Json{
+			{"client_id", alice_id}, {"session_id", receiver_policy_session_id},
+			{"envelope", mist::encrypt_json(receiver_policy_key, Json{{"text", "second"}})}
+		});
+
+		const std::string eve_id = api.add_client();
+		const std::string frank_id = api.add_client();
+		auto eve_pair = mist::createx25519keypair();
+		auto frank_pair = mist::createx25519keypair();
+		auto eve_totp = mist::create_totp_binding();
+		auto frank_totp = mist::create_totp_binding();
+		const auto eve_identity = api.post("/identity/refresh", Json{
+			{"client_id", eve_id}, {"public_key", public_key(eve_pair)},
+			{"temp_id", mist::totp_identity(eve_totp, current_seconds)}, {"client_version", "0.6.2"}
+		});
+		const auto frank_identity = api.post("/identity/refresh", Json{
+			{"client_id", frank_id}, {"public_key", public_key(frank_pair)},
+			{"temp_id", mist::totp_identity(frank_totp, current_seconds)}, {"client_version", "0.6.2"}
+		});
+		const auto one_shot_direction_session = api.post("/session/create", Json{
+			{"client_id", eve_id}, {"target_temp_id", frank_identity["identity"]["temp_id"]},
+			{"policy", Json{{"keep_alive", true}, {"ttl_ms", 600000}, {"max_messages", 20}}}
+		});
+		const std::string one_shot_direction_session_id = one_shot_direction_session["session_id"].get<std::string>();
+		api.post("/inbox/poll", Json{{"client_id", frank_id}});
+		const auto one_shot_direction_accept = api.post("/session/accept", Json{
+			{"client_id", frank_id}, {"session_id", one_shot_direction_session_id}, {"accept", true}
+		});
+		require(!one_shot_direction_accept.value("keep_alive", true), "one_shot_receiver_policy_overridden");
+		const auto eve_offer_accepted_events = api.post("/inbox/poll", Json{{"client_id", eve_id}})["events"];
+		const auto eve_offer_accepted = event_of_type(eve_offer_accepted_events, "session_accepted");
+		const auto eve_one_shot_key = mist::derive_aes_key(eve_pair.private_key.get(), eve_offer_accepted["public_key"]["key"]);
+		const auto frank_one_shot_key = mist::derive_aes_key(frank_pair.private_key.get(), one_shot_direction_accept["public_key"]["key"]);
+		api.post("/session/relay", Json{
+			{"client_id", frank_id}, {"session_id", one_shot_direction_session_id},
+			{"envelope", mist::encrypt_json(frank_one_shot_key, Json{{"text", "reply-first"}})}
+		}, 422);
+		api.post("/session/relay", Json{
+			{"client_id", eve_id}, {"session_id", one_shot_direction_session_id},
+			{"envelope", mist::encrypt_json(eve_one_shot_key, Json{{"text", "sender-first"}})}
+		});
+
 		const auto emergency_key = api.post("/key/generate", Json{{"client_id", bob_id}})["one_time_key"];
 		api.post("/emergency/stop", Json{{"client_id", bob_id}});
 		api.post("/key/redeem", Json{{"one_time_key", emergency_key}}, 422);

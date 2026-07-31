@@ -44,7 +44,10 @@ public:
 	void start();
 	void stop();
 	void rotate_identity();
+	void set_receive_policy(bool keep_alive, int ttl_ms, int max_messages);
+	Json publish_receive_policy(bool keep_alive, int ttl_ms, int max_messages);
 	Json generate_key();
+	Json generate_key(bool keep_alive, int ttl_ms, int max_messages);
 	Json redeem_key(const std::string& key);
 	Json request_session(const std::string& target_temp_id, bool keep_alive = false,
 		int ttl_ms = 600000, int max_messages = 0);
@@ -87,6 +90,9 @@ private:
 	std::int64_t temp_expires_at_ = 0;
 	std::int64_t identity_step_ = -1;
 	char identity_suffix_ = 0;
+	bool receive_keep_alive_ = false;
+	int receive_ttl_ms_ = 120000;
+	int receive_max_messages_ = 1;
 	std::map<std::string, Json> pending_offers_;
 	std::map<std::string, ClientSession> sessions_;
 	std::map<std::string, std::vector<std::string>> session_transfers_;

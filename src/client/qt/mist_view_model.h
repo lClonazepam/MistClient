@@ -146,7 +146,8 @@ public:
 
 	Q_INVOKABLE void copyText(const QString& value);
 	Q_INVOKABLE void rotateIdentity();
-	Q_INVOKABLE void generateKey();
+	Q_INVOKABLE void setReceivePolicy(bool keep, int ttlMs, int maxMessages);
+	Q_INVOKABLE void generateKey(bool keep = false, int ttlMs = 120000, int maxMessages = 1);
 	Q_INVOKABLE void connectTarget(const QString& target, bool keep, int ttlMs, int maxMessages);
 	Q_INVOKABLE void redeemKey(const QString& key, bool keep, int ttlMs, int maxMessages);
 	Q_INVOKABLE void setComposeBurn(bool enabled);

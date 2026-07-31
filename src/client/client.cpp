@@ -454,11 +454,17 @@ void Client::refresh_identity(bool rotate) {
 	if (stopped_) return;
 	TotpBinding binding;
 	std::string previous_temp_id;
+	bool receive_keep_alive = false;
+	int receive_ttl_ms = 120000;
+	int receive_max_messages = 1;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (!totp_binding_.confirmed) return;
 		binding = totp_binding_;
 		previous_temp_id = temp_id_;
+		receive_keep_alive = receive_keep_alive_;
+		receive_ttl_ms = receive_ttl_ms_;
+		receive_max_messages = receive_max_messages_;
 	}
 	const auto seconds = systemtimeseconds();
 	char suffix = 0;
@@ -480,7 +486,12 @@ void Client::refresh_identity(bool rotate) {
 			{"client_flavor", client_flavor()},
 			{"public_key", Json{{"alg", "X25519-A256GCM"}, {"key", keypair_.public_key_base64}}},
 			{"temp_id", proposed_temp_id},
-			{"rotate", rotate || proposed_temp_id != previous_temp_id}
+			{"rotate", rotate || proposed_temp_id != previous_temp_id},
+			{"policy", Json{
+				{"ttl_ms", receive_ttl_ms},
+				{"max_messages", receive_max_messages},
+				{"keep_alive", receive_keep_alive}
+			}}
 	});
 	bool changed = false;
 	{
@@ -517,7 +528,45 @@ void Client::emit_update_required() {
 }
 
 Json Client::generate_key() {
-	return post_json("/key/generate", Json{{"client_id", client_id_}});
+	bool keep_alive = false;
+	int ttl_ms = 120000;
+	int max_messages = 1;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		keep_alive = receive_keep_alive_;
+		ttl_ms = receive_ttl_ms_;
+		max_messages = receive_max_messages_;
+	}
+	return generate_key(keep_alive, ttl_ms, max_messages);
+}
+
+void Client::set_receive_policy(bool keep_alive, int ttl_ms, int max_messages) {
+	if (max_messages <= 0) max_messages = keep_alive ? 20 : 1;
+	if (ttl_ms <= 0) ttl_ms = keep_alive ? 600000 : 120000;
+	std::lock_guard<std::mutex> lock(mutex_);
+	receive_keep_alive_ = keep_alive;
+	receive_ttl_ms_ = ttl_ms;
+	receive_max_messages_ = max_messages;
+}
+
+Json Client::publish_receive_policy(bool keep_alive, int ttl_ms, int max_messages) {
+	set_receive_policy(keep_alive, ttl_ms, max_messages);
+	refresh_identity(false);
+	return Json{{"ok", true}};
+}
+
+Json Client::generate_key(bool keep_alive, int ttl_ms, int max_messages) {
+	if (max_messages <= 0) max_messages = keep_alive ? 20 : 1;
+	if (ttl_ms <= 0) ttl_ms = keep_alive ? 600000 : 120000;
+	set_receive_policy(keep_alive, ttl_ms, max_messages);
+	return post_json("/key/generate", Json{
+		{"client_id", client_id_},
+		{"policy", Json{
+			{"ttl_ms", ttl_ms},
+			{"max_messages", max_messages},
+			{"keep_alive", keep_alive}
+		}}
+	});
 }
 
 Json Client::redeem_key(const std::string& key) {

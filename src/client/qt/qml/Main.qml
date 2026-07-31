@@ -74,6 +74,19 @@ ApplicationWindow {
         jumpToProxySettings()
     }
 
+    function receiveTtlMs() {
+        return receiveKeepSwitch.checked ? receiveSessionMinutes.value * 60000 : 120000
+    }
+
+    function receiveMessageLimit() {
+        return receiveKeepSwitch.checked ? receiveSessionMessages.value : 1
+    }
+
+    function publishReceivePolicy() {
+        if (!mistLite)
+            mist.setReceivePolicy(receiveKeepSwitch.checked, receiveTtlMs(), receiveMessageLimit())
+    }
+
     Behavior on appBg {
         enabled: !mist.reducedMotion
         ColorAnimation { duration: 300 }
@@ -667,20 +680,16 @@ ApplicationWindow {
                                         enabled: targetField.text.trim().length > 0 && !mist.busy
                                         onClicked: {
                                             if (keyMode.checked)
-												mist.redeemKey(targetField.text, keepSwitch.checked,
-													keepSwitch.checked ? sessionMinutes.value * 60000 : 120000,
-													keepSwitch.checked ? sessionMessages.value : 1)
+												mist.redeemKey(targetField.text, false, 120000, 1)
                                             else
-												mist.connectTarget(targetField.text, keepSwitch.checked,
-													keepSwitch.checked ? sessionMinutes.value * 60000 : 120000,
-													keepSwitch.checked ? sessionMessages.value : 1)
+												mist.connectTarget(targetField.text, false, 120000, 1)
                                         }
                                     }
                                 }
                                 Item { visible: !mistLite; width: 1; height: 12 }
                                 ToggleRow {
                                     id: keepSwitch
-									visible: !mistLite
+									visible: false
                                     width: parent.width
                                     title: mist.chinese ? "保持会话" : "Keep chat"
                                     description: mist.chinese
@@ -691,7 +700,7 @@ ApplicationWindow {
                                     onToggled: function(value) { checked = value }
                                 }
 								RowLayout {
-									visible: !mistLite && keepSwitch.checked
+									visible: false
 									width: parent.width
 									spacing: 10
 									Text { text: mist.chinese ? "持续时长" : "Duration"; color: app.textSecondary; font.pixelSize: 12 }
@@ -718,7 +727,7 @@ ApplicationWindow {
                                     Item { Layout.fillWidth: true }
                                     MistButton {
                                         text: mist.chinese ? "生成一次性密钥" : "Generate one-time key"
-                                        onClicked: mist.generateKey()
+                                        onClicked: mist.generateKey(receiveKeepSwitch.checked, receiveTtlMs(), receiveMessageLimit())
                                     }
                                 }
                                 ColumnLayout {
@@ -735,9 +744,51 @@ ApplicationWindow {
                                     MistButton {
                                         Layout.fillWidth: true
                                         text: mist.chinese ? "生成一次性密钥" : "Generate one-time key"
-                                        onClicked: mist.generateKey()
+                                        onClicked: mist.generateKey(receiveKeepSwitch.checked, receiveTtlMs(), receiveMessageLimit())
                                     }
                                 }
+                                Item { visible: !mistLite; width: 1; height: 12 }
+                                ToggleRow {
+                                    id: receiveKeepSwitch
+									visible: !mistLite
+                                    width: parent.width
+                                    title: mist.chinese ? "允许保持会话" : "Allow persistent session"
+                                    description: mist.chinese
+                                        ? "这条规则由接收方决定。对方用您的 Live ID 或一次性密钥连接时都会遵循这里的设置。"
+                                        : "This receiver-side rule applies when the other side connects with your Live ID or one-time key."
+                                    dark: mist.darkMode
+                                    reducedMotion: mist.reducedMotion
+                                    onToggled: function(value) {
+                                        checked = value
+                                        app.publishReceivePolicy()
+                                    }
+                                }
+								RowLayout {
+									visible: !mistLite && receiveKeepSwitch.checked
+									width: parent.width
+									spacing: 10
+									Text { text: mist.chinese ? "持续时长" : "Duration"; color: app.textSecondary; font.pixelSize: 12 }
+									SpinBox {
+                                        id: receiveSessionMinutes
+                                        from: 1
+                                        to: 60
+                                        value: 10
+                                        editable: true
+                                        onValueModified: app.publishReceivePolicy()
+                                    }
+									Text { text: mist.chinese ? "分钟" : "min"; color: app.textSecondary; font.pixelSize: 12 }
+									Item { Layout.preferredWidth: 12 }
+									Text { text: mist.chinese ? "消息次数" : "Messages"; color: app.textSecondary; font.pixelSize: 12 }
+									SpinBox {
+                                        id: receiveSessionMessages
+                                        from: 1
+                                        to: 200
+                                        value: 20
+                                        editable: true
+                                        onValueModified: app.publishReceivePolicy()
+                                    }
+									Item { Layout.fillWidth: true }
+								}
                                 Rectangle {
                                     visible: mist.oneTimeKey.length > 0
                                     width: parent.width
