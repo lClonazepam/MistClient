@@ -34,8 +34,45 @@ ApplicationWindow {
     property color success: "#35c58a"
     property color danger: "#f0645a"
     property color warning: "#e9a23b"
+    property bool startupBindingPrompted: false
+    property bool privacyPromptHandled: false
 
     onBurnModeChanged: mist.setComposeBurn(burnMode)
+
+    function openPrivacyPromptIfNeeded() {
+        if (!privacyPromptHandled && mist.networkPrivacyConfirmationRequired) {
+            privacyPromptDialog.open()
+            return true
+        }
+        return false
+    }
+
+    function openBindingIfReady(forceOpen) {
+        if (mist.networkPrivacyConfirmationRequired || mist.bound)
+            return
+        if (!forceOpen && startupBindingPrompted)
+            return
+        startupBindingPrompted = true
+        Qt.callLater(function() {
+            bindDialog.open()
+            totpCode.forceActiveFocus()
+        })
+    }
+
+    function jumpToProxySettings() {
+        privacyPromptDialog.close()
+        privacyWarningDialog.close()
+        app.section = 3
+        Qt.callLater(function() {
+            if (settingsFlick && proxyConfigBlock)
+                settingsFlick.contentY = Math.max(0, proxyConfigBlock.y - 18)
+        })
+    }
+
+    function learnProxySetup() {
+        mist.openProxyGuide()
+        jumpToProxySettings()
+    }
 
     Behavior on appBg {
         enabled: !mist.reducedMotion
@@ -237,11 +274,17 @@ ApplicationWindow {
         function onBoundChanged() {
             if (mist.bound) {
                 bindDialog.close()
+            } else if (!mist.networkPrivacyConfirmationRequired) {
+                app.openBindingIfReady(true)
+            }
+        }
+        function onNetworkPrivacyChanged() {
+            if (!mist.networkPrivacyConfirmationRequired) {
+                privacyPromptDialog.close()
+                privacyWarningDialog.close()
+                app.openBindingIfReady(false)
             } else {
-                Qt.callLater(function() {
-                    bindDialog.open()
-                    totpCode.forceActiveFocus()
-                })
+                app.openPrivacyPromptIfNeeded()
             }
         }
     }
@@ -484,7 +527,7 @@ ApplicationWindow {
                                 spacing: 0
 
                                 Text {
-                                    text: mist.chinese ? "你的实时身份" : "Your live identity"
+                                    text: mist.chinese ? "您的实时身份" : "Your live identity"
                                     color: app.textSecondary
                                     font.pixelSize: 12
                                     font.weight: Font.Medium
@@ -1055,6 +1098,7 @@ ApplicationWindow {
 
                     Item {
                         Flickable {
+                            id: settingsFlick
                             anchors.fill: parent
                             contentWidth: width
                             contentHeight: settingsContent.height + 80
@@ -1100,6 +1144,91 @@ ApplicationWindow {
                                     dark: mist.darkMode
                                     reducedMotion: mist.reducedMotion
                                     onToggled: function(value) { mist.reducedMotion = value }
+                                }
+                                Item { width: 1; height: 36 }
+                                Text {
+                                    text: mist.chinese ? "代理 / VPN" : "Proxy / VPN"
+                                    color: app.textPrimary
+                                    font.pixelSize: 18
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width
+                                    topPadding: 8
+                                    bottomPadding: 14
+                                    text: mist.chinese
+                                        ? "MIST 会在每次打开时检测系统代理、代理环境变量和常见 VPN/隧道网卡。检测不到时，联网启动会等待您的确认。"
+                                        : "MIST checks system proxies, proxy environment variables, and common VPN/tunnel adapters on every launch. Without a match, network startup waits for your confirmation."
+                                    color: app.textSecondary
+                                    font.pixelSize: 13
+                                    wrapMode: Text.WordWrap
+                                }
+                                Rectangle {
+                                    id: proxyConfigBlock
+                                    width: parent.width
+                                    height: proxyConfigColumn.implicitHeight + 36
+                                    radius: 8
+                                    color: mist.darkMode ? "#151b1f" : "#ffffff"
+                                    border.width: 1
+                                    border.color: mist.proxyOrVpnDetected ? app.success : app.warning
+                                    Column {
+                                        id: proxyConfigColumn
+                                        x: 20
+                                        y: 18
+                                        width: parent.width - 40
+                                        spacing: 12
+                                        Row {
+                                            width: parent.width
+                                            spacing: 10
+                                            Rectangle {
+                                                width: 10
+                                                height: 10
+                                                radius: 5
+                                                y: 5
+                                                color: mist.proxyOrVpnDetected ? app.success : app.warning
+                                            }
+                                            Text {
+                                                width: parent.width - 20
+                                                text: mist.networkPrivacyStatus
+                                                color: app.textPrimary
+                                                font.pixelSize: 14
+                                                font.weight: Font.Medium
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: mist.chinese
+                                                ? "配置代理或 VPN 可以减少本机真实网络出口直接暴露给公共网络的机会，并让 MIST 的中继访问路径更可控。"
+                                                : "A proxy or VPN can reduce direct exposure of your local network exit and make the relay path more predictable."
+                                            color: app.textSecondary
+                                            font.pixelSize: 12
+                                            lineHeight: 1.35
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        Flow {
+                                            width: parent.width
+                                            spacing: 10
+                                            MistButton {
+                                                text: mist.chinese ? "重新检测" : "Check again"
+                                                onClicked: mist.refreshNetworkPrivacyState()
+                                            }
+                                            MistButton {
+                                                text: mist.chinese ? "系统代理/VPN设置" : "System proxy/VPN"
+                                                onClicked: mist.openSystemProxySettings()
+                                            }
+                                            MistButton {
+                                                text: mist.chinese ? "学习配置代理" : "Learn setup"
+                                                onClicked: mist.openProxyGuide()
+                                            }
+                                            MistButton {
+                                                visible: mist.networkPrivacyConfirmationRequired
+                                                primary: true
+                                                text: mist.chinese ? "已了解，继续运行" : "Continue anyway"
+                                                onClicked: mist.confirmUnproxiedRun()
+                                            }
+                                        }
+                                    }
                                 }
                                 Item { width: 1; height: 36 }
                                 Text {
@@ -1237,12 +1366,155 @@ ApplicationWindow {
                 Text {
                     width: parent.width
                     text: mist.chinese
-						? "服务端仅中继密文信封；未设置阅后即焚的消息会保留到你主动清空。"
+						? "服务端仅中继密文信封；未设置阅后即焚的消息会保留到您主动清空。"
 						: "The relay only handles ciphertext envelopes. Messages without burn-after-read remain until you clear them."
                     color: app.textSecondary
                     font.pixelSize: 12
                     lineHeight: 1.35
                     wrapMode: Text.WordWrap
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: privacyPromptDialog
+        width: Math.min(520, app.width - 48)
+        height: 312
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        padding: 0
+        background: Rectangle {
+            radius: 8
+            color: app.panelBg
+            border.width: 1
+            border.color: app.warning
+        }
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: mist.reducedMotion ? 0 : 180 }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: mist.reducedMotion ? 0 : 240; easing.type: Easing.OutBack }
+            }
+        }
+        contentItem: Column {
+            leftPadding: 30
+            rightPadding: 30
+            topPadding: 28
+            spacing: 14
+            Text {
+                width: parent.width - 60
+                text: mist.chinese ? "您似乎没有配置代理/VPN" : "No proxy or VPN detected"
+                color: app.textPrimary
+                font.pixelSize: 21
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                width: parent.width - 60
+                text: mist.chinese
+                    ? "是否要在此环境下运行 MIST？当前检测结果：" + mist.networkPrivacyStatus
+                    : "Do you want to run MIST in this environment? Current check: " + mist.networkPrivacyStatus
+                color: app.textSecondary
+                font.pixelSize: 13
+                lineHeight: 1.35
+                wrapMode: Text.WordWrap
+            }
+            Item { width: 1; height: 4 }
+            Flow {
+                width: parent.width - 60
+                spacing: 10
+                MistButton {
+                    primary: true
+                    text: mist.chinese ? "确认" : "Confirm"
+                    onClicked: {
+                        privacyPromptHandled = true
+                        privacyPromptDialog.close()
+                        privacyWarningDialog.open()
+                    }
+                }
+                MistButton {
+                    text: mist.chinese ? "配置代理" : "Configure proxy"
+                    onClicked: {
+                        privacyPromptHandled = true
+                        app.jumpToProxySettings()
+                    }
+                }
+                MistButton {
+                    text: mist.chinese ? "我想学习如何配置代理" : "Learn setup"
+                    onClicked: {
+                        privacyPromptHandled = true
+                        app.learnProxySetup()
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: privacyWarningDialog
+        width: Math.min(540, app.width - 48)
+        height: 352
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        padding: 0
+        background: Rectangle {
+            radius: 8
+            color: app.panelBg
+            border.width: 1
+            border.color: app.danger
+        }
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: mist.reducedMotion ? 0 : 180 }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: mist.reducedMotion ? 0 : 240; easing.type: Easing.OutBack }
+            }
+        }
+        contentItem: Column {
+            leftPadding: 30
+            rightPadding: 30
+            topPadding: 28
+            spacing: 14
+            Text {
+                width: parent.width - 60
+                text: mist.chinese ? "请再次确认无代理环境" : "Confirm unproxied environment"
+                color: app.textPrimary
+                font.pixelSize: 21
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                width: parent.width - 60
+                text: mist.chinese
+                    ? "在没有代理或 VPN 的网络环境下，您的真实网络出口可能更容易暴露，MIST 不能为您的隐私提供最佳保障。配置代理或 VPN 有助于隐藏真实出口、降低网络侧关联风险，并让连接路径更稳定可控。"
+                    : "Without a proxy or VPN, your real network exit may be easier to expose, so MIST cannot provide its best privacy posture. A proxy or VPN helps hide the exit, reduce network-side correlation risk, and keep the route more controlled."
+                color: app.textSecondary
+                font.pixelSize: 13
+                lineHeight: 1.35
+                wrapMode: Text.WordWrap
+            }
+            Item { width: 1; height: 4 }
+            Flow {
+                width: parent.width - 60
+                spacing: 10
+                MistButton {
+                    primary: true
+                    text: mist.chinese ? "确认" : "Confirm"
+                    onClicked: {
+                        privacyWarningDialog.close()
+                        mist.confirmUnproxiedRun()
+                    }
+                }
+                MistButton {
+                    text: mist.chinese ? "配置代理" : "Configure proxy"
+                    onClicked: app.jumpToProxySettings()
+                }
+                MistButton {
+                    text: mist.chinese ? "我想学习如何配置代理" : "Learn setup"
+                    onClicked: app.learnProxySetup()
                 }
             }
         }
@@ -1713,11 +1985,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        if (!mist.bound) {
-            Qt.callLater(function() {
-                bindDialog.open()
-                totpCode.forceActiveFocus()
-            })
-        }
+        if (!app.openPrivacyPromptIfNeeded())
+            app.openBindingIfReady(false)
     }
 }

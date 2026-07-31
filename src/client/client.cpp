@@ -2,10 +2,13 @@
 
 #include "mist/base64.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -34,6 +37,13 @@ namespace {
 #define MIST_CLIENT_VERSION "0.6.1"
 #endif
 
+struct ProxyConfig {
+	std::string host;
+	int port = -1;
+	std::string username;
+	std::string password;
+};
+
 std::pair<std::string, std::string> split_server_url(const std::string& value) {
 	const auto scheme = value.find("://");
 	const auto path_start = value.find('/', scheme == std::string::npos ? 0 : scheme + 3);
@@ -45,6 +55,116 @@ std::pair<std::string, std::string> split_server_url(const std::string& value) {
 	while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
 	if (prefix == "/") prefix.clear();
 	return {std::move(origin), std::move(prefix)};
+}
+
+std::string lowercase(std::string value) {
+	std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+		return static_cast<char>(std::tolower(ch));
+	});
+	return value;
+}
+
+std::string trim_copy(std::string value) {
+	const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
+		return std::isspace(ch) != 0;
+	});
+	const auto last = std::find_if_not(value.rbegin(), value.rend(), [](unsigned char ch) {
+		return std::isspace(ch) != 0;
+	}).base();
+	if (first >= last) return {};
+	return std::string(first, last);
+}
+
+std::optional<ProxyConfig> parse_proxy_url(std::string value) {
+	value = trim_copy(std::move(value));
+	if (value.empty()) return std::nullopt;
+	const auto scheme_pos = value.find("://");
+	if (scheme_pos != std::string::npos) {
+		const std::string scheme = lowercase(value.substr(0, scheme_pos));
+		if (scheme != "http" && scheme != "https") return std::nullopt;
+		value.erase(0, scheme_pos + 3);
+	}
+	const auto path_pos = value.find_first_of("/?#");
+	if (path_pos != std::string::npos) value.erase(path_pos);
+	const auto at_pos = value.rfind('@');
+	ProxyConfig proxy;
+	if (at_pos != std::string::npos) {
+		const std::string auth = value.substr(0, at_pos);
+		value.erase(0, at_pos + 1);
+		const auto colon = auth.find(':');
+		proxy.username = colon == std::string::npos ? auth : auth.substr(0, colon);
+		proxy.password = colon == std::string::npos ? std::string{} : auth.substr(colon + 1);
+	}
+	if (value.size() > 2 && value.front() == '[') {
+		const auto end = value.find(']');
+		if (end == std::string::npos || end + 2 > value.size() || value[end + 1] != ':') return std::nullopt;
+		proxy.host = value.substr(1, end - 1);
+		value.erase(0, end + 2);
+	}
+	else {
+		const auto colon = value.rfind(':');
+		if (colon == std::string::npos) return std::nullopt;
+		proxy.host = value.substr(0, colon);
+		value.erase(0, colon + 1);
+	}
+	if (proxy.host.empty() || value.empty()) return std::nullopt;
+	try {
+		const int port = std::stoi(value);
+		if (port <= 0 || port > 65535) return std::nullopt;
+		proxy.port = port;
+	}
+	catch (...) {
+		return std::nullopt;
+	}
+	return proxy;
+}
+
+bool no_proxy_matches(const std::string& origin) {
+	const char* raw = std::getenv("NO_PROXY");
+	if (!raw) raw = std::getenv("no_proxy");
+	if (!raw || !*raw) return false;
+	std::string host = origin;
+	const auto scheme = host.find("://");
+	if (scheme != std::string::npos) host.erase(0, scheme + 3);
+	const auto slash = host.find('/');
+	if (slash != std::string::npos) host.erase(slash);
+	const auto colon = host.rfind(':');
+	if (colon != std::string::npos && host.find(']') == std::string::npos) host.erase(colon);
+	host = lowercase(host);
+
+	std::string list = raw;
+	std::size_t start = 0;
+	while (start <= list.size()) {
+		const auto end = list.find(',', start);
+		std::string item = trim_copy(list.substr(start, end == std::string::npos ? std::string::npos : end - start));
+		item = lowercase(std::move(item));
+		if (item == "*") return true;
+		if (!item.empty()) {
+			if (item.front() == '.') {
+				if (host.size() >= item.size() && host.compare(host.size() - item.size(), item.size(), item) == 0) return true;
+			}
+			else if (host == item || (host.size() > item.size() &&
+				host.compare(host.size() - item.size(), item.size(), item) == 0 &&
+				host[host.size() - item.size() - 1] == '.')) {
+				return true;
+			}
+		}
+		if (end == std::string::npos) break;
+		start = end + 1;
+	}
+	return false;
+}
+
+std::optional<ProxyConfig> configured_proxy(const std::string& origin) {
+	const char* keys[] = {"MIST_PROXY_URL", "MIST_SYSTEM_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"};
+	for (const char* key : keys) {
+		const char* value = std::getenv(key);
+		if (!value || !*value) continue;
+		const std::string name = key;
+		if (name != "MIST_PROXY_URL" && name != "MIST_SYSTEM_PROXY_URL" && no_proxy_matches(origin)) return std::nullopt;
+		if (auto proxy = parse_proxy_url(value)) return proxy;
+	}
+	return std::nullopt;
 }
 
 const char* client_platform() {
@@ -132,6 +252,10 @@ X509_STORE* create_android_ca_store() {
 #endif
 
 void configure_http_client(httplib::Client& http, const std::string& origin) {
+	if (auto proxy = configured_proxy(origin)) {
+		http.set_proxy(proxy->host, proxy->port);
+		if (!proxy->username.empty()) http.set_proxy_basic_auth(proxy->username, proxy->password);
+	}
 #ifdef __ANDROID__
 	if (origin.rfind("https://", 0) != 0) return;
 	if (auto* store = create_android_ca_store()) {
@@ -148,7 +272,6 @@ void configure_http_client(httplib::Client& http, const std::string& origin) {
 		}
 	}
 #else
-	(void)http;
 	(void)origin;
 #endif
 }

@@ -90,6 +90,9 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(QString fileTransferStatus READ fileTransferStatus NOTIFY fileTransferChanged)
 	Q_PROPERTY(double fileTransferProgress READ fileTransferProgress NOTIFY fileTransferChanged)
 	Q_PROPERTY(bool captureProtected READ captureProtected NOTIFY captureProtectedChanged)
+	Q_PROPERTY(bool proxyOrVpnDetected READ proxyOrVpnDetected NOTIFY networkPrivacyChanged)
+	Q_PROPERTY(bool networkPrivacyConfirmationRequired READ networkPrivacyConfirmationRequired NOTIFY networkPrivacyChanged)
+	Q_PROPERTY(QString networkPrivacyStatus READ networkPrivacyStatus NOTIFY networkPrivacyChanged)
 	Q_PROPERTY(bool updateRequired READ updateRequired NOTIFY updateChanged)
 	Q_PROPERTY(double updateProgress READ updateProgress NOTIFY updateChanged)
 	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
@@ -128,6 +131,9 @@ public:
 	QString fileTransferStatus() const { return file_transfer_status_; }
 	double fileTransferProgress() const { return file_transfer_progress_; }
 	bool captureProtected() const { return capture_protected_; }
+	bool proxyOrVpnDetected() const { return proxy_or_vpn_detected_; }
+	bool networkPrivacyConfirmationRequired() const { return !proxy_or_vpn_detected_ && !unproxied_run_confirmed_; }
+	QString networkPrivacyStatus() const { return network_privacy_status_; }
 	bool updateRequired() const { return update_required_; }
 	double updateProgress() const { return update_progress_; }
 	QString latestVersion() const { return latest_version_; }
@@ -155,6 +161,10 @@ public:
 	Q_INVOKABLE void emergencyStop();
 	Q_INVOKABLE void confirmTotp(const QString& code);
 	Q_INVOKABLE void resetTotp();
+	Q_INVOKABLE void refreshNetworkPrivacyState();
+	Q_INVOKABLE void confirmUnproxiedRun();
+	Q_INVOKABLE void openSystemProxySettings();
+	Q_INVOKABLE void openProxyGuide();
 
 signals:
 	void darkModeChanged();
@@ -176,6 +186,7 @@ signals:
 	void fileTransferChanged();
 	void fileTransferPulse();
 	void captureProtectedChanged();
+	void networkPrivacyChanged();
 	void updateChanged();
 
 private:
@@ -188,6 +199,8 @@ private:
 	void runClient(std::function<void(mist::Client&)> task);
 	void updateCaptureProtection();
 	void applyCaptureProtection();
+	void updateNetworkPrivacyState();
+	void startClientIfAllowed();
 
 	std::shared_ptr<mist::Client> client_;
 	QFutureSynchronizer<void> futures_;
@@ -221,6 +234,10 @@ private:
 	double identity_progress_ = 0.0;
 	bool compose_burn_ = false;
 	bool capture_protected_ = false;
+	bool proxy_or_vpn_detected_ = false;
+	bool unproxied_run_confirmed_ = false;
+	bool client_started_ = false;
+	QString network_privacy_status_;
 	bool update_required_ = false;
 	double update_progress_ = 0.0;
 	QString latest_version_;

@@ -6,9 +6,14 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QNetworkInterface>
+#include <QNetworkProxy>
+#include <QNetworkProxyFactory>
+#include <QNetworkProxyQuery>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -36,6 +41,13 @@ namespace {
 
 constexpr auto kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
 constexpr qint64 kMaxUpdateBytes = 512LL * 1024 * 1024;
+
+struct NetworkPrivacyProbe {
+	bool detected = false;
+	QString detail_zh;
+	QString detail_en;
+	QString proxy_url;
+};
 
 QString updatePlatform() {
 #ifdef Q_OS_WIN
@@ -65,6 +77,84 @@ bool trustedUpdateUrl(const QUrl& url) {
 		(url.host() == QStringLiteral("pct.monster") || url.host() == QStringLiteral("www.pct.monster")) &&
 		(url.port(-1) == -1 || url.port() == 443) && url.userInfo().isEmpty() &&
 		url.fragment().isEmpty() && url.path().startsWith(QStringLiteral("/mist-api/updates/"));
+}
+
+bool proxyTypeIsActive(QNetworkProxy::ProxyType type) {
+	return type != QNetworkProxy::NoProxy && type != QNetworkProxy::DefaultProxy;
+}
+
+QString proxyUrl(const QNetworkProxy& proxy) {
+	if (proxy.hostName().isEmpty() ||
+		(proxy.type() != QNetworkProxy::HttpProxy && proxy.type() != QNetworkProxy::HttpCachingProxy)) {
+		return {};
+	}
+	QUrl url;
+	url.setScheme(QStringLiteral("http"));
+	url.setHost(proxy.hostName());
+	url.setPort(proxy.port());
+	if (!proxy.user().isEmpty()) {
+		url.setUserName(proxy.user());
+		url.setPassword(proxy.password());
+	}
+	return QString::fromUtf8(url.toEncoded());
+}
+
+NetworkPrivacyProbe detectNetworkPrivacy() {
+	const QNetworkProxyQuery query(QUrl(QStringLiteral("https://pct.monster/")));
+	for (const QNetworkProxy& proxy : QNetworkProxyFactory::systemProxyForQuery(query)) {
+		if (!proxyTypeIsActive(proxy.type())) continue;
+		const QString endpoint = proxy.hostName().isEmpty()
+			? QString{}
+			: QStringLiteral("%1:%2").arg(proxy.hostName()).arg(proxy.port());
+		const QString url = proxyUrl(proxy);
+		return {true,
+			endpoint.isEmpty() ? QStringLiteral("已检测到系统代理。") : QStringLiteral("已检测到系统代理：%1").arg(endpoint),
+			endpoint.isEmpty() ? QStringLiteral("System proxy detected.") : QStringLiteral("System proxy detected: %1").arg(endpoint),
+			url};
+	}
+
+	const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+	const QStringList proxy_keys = {
+		QStringLiteral("HTTPS_PROXY"), QStringLiteral("HTTP_PROXY"), QStringLiteral("ALL_PROXY"),
+		QStringLiteral("https_proxy"), QStringLiteral("http_proxy"), QStringLiteral("all_proxy")
+	};
+	for (const QString& key : proxy_keys) {
+		if (env.value(key).trimmed().isEmpty()) continue;
+		return {true,
+			QStringLiteral("已检测到代理环境变量：%1").arg(key),
+			QStringLiteral("Proxy environment variable detected: %1").arg(key),
+			{}};
+	}
+
+	const QStringList vpn_markers = {
+		QStringLiteral("vpn"), QStringLiteral("tun"), QStringLiteral("tap"), QStringLiteral("wintun"),
+		QStringLiteral("wireguard"), QStringLiteral("tailscale"), QStringLiteral("zerotier"),
+		QStringLiteral("openvpn"), QStringLiteral("clash"), QStringLiteral("mihomo"),
+		QStringLiteral("sing-box"), QStringLiteral("utun"), QStringLiteral("ppp")
+	};
+	for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+		const auto flags = iface.flags();
+		if (!flags.testFlag(QNetworkInterface::IsUp) ||
+			!flags.testFlag(QNetworkInterface::IsRunning) ||
+			flags.testFlag(QNetworkInterface::IsLoopBack)) {
+			continue;
+		}
+		const QString label = QStringLiteral("%1 %2 %3")
+			.arg(iface.name(), iface.humanReadableName(), iface.hardwareAddress()).toLower();
+		for (const QString& marker : vpn_markers) {
+			if (!label.contains(marker)) continue;
+			const QString name = iface.humanReadableName().isEmpty() ? iface.name() : iface.humanReadableName();
+			return {true,
+				QStringLiteral("已检测到 VPN/隧道接口：%1").arg(name),
+				QStringLiteral("VPN/tunnel interface detected: %1").arg(name),
+				{}};
+		}
+	}
+
+	return {false,
+		QStringLiteral("未检测到系统代理或常见 VPN/隧道接口。"),
+		QStringLiteral("No system proxy or common VPN/tunnel interface was detected."),
+		{}};
 }
 
 QString formatBytes(std::uint64_t bytes) {
@@ -206,6 +296,7 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 	});
 	connect(&tick_timer_, &QTimer::timeout, this, &MistViewModel::tick);
 	tick_timer_.start(100);
+	updateNetworkPrivacyState();
 
 	try {
 		QPointer<MistViewModel> guard(this);
@@ -224,10 +315,7 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 			});
 		bound_ = client_->totp_binding().confirmed;
 		emit boundChanged();
-		const auto client = client_;
-		futures_.addFuture(QtConcurrent::run([client] { client->start(); }));
-		refreshIdentity();
-		setStatus(bound_ ? QStringLiteral("Connecting") : QStringLiteral("Authenticator required"));
+		startClientIfAllowed();
 	}
 	catch (const std::exception& error) {
 		setStatus(QStringLiteral("Client initialization failed"));
@@ -262,6 +350,11 @@ void MistViewModel::setChinese(bool value) {
 	if (chinese_ == value) return;
 	chinese_ = value;
 	emit chineseChanged();
+	updateNetworkPrivacyState();
+	if (networkPrivacyConfirmationRequired()) {
+		setStatus(chinese_ ? QStringLiteral("等待代理/VPN确认") : QStringLiteral("Proxy/VPN confirmation required"));
+		return;
+	}
 	setStatus(online() ? (chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online"))
 		: (chinese_ ? QStringLiteral("正在连接") : QStringLiteral("Connecting")));
 }
@@ -682,6 +775,44 @@ void MistViewModel::resetTotp() {
 	runClient([](mist::Client& client) { client.reset_totp_binding(); });
 }
 
+void MistViewModel::refreshNetworkPrivacyState() {
+	updateNetworkPrivacyState();
+	startClientIfAllowed();
+}
+
+void MistViewModel::confirmUnproxiedRun() {
+	if (unproxied_run_confirmed_) return;
+	unproxied_run_confirmed_ = true;
+	emit networkPrivacyChanged();
+	startClientIfAllowed();
+}
+
+void MistViewModel::openSystemProxySettings() {
+#ifdef Q_OS_WIN
+	QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:network-proxy")));
+#elif defined(Q_OS_ANDROID)
+	QNativeInterface::QAndroidApplication::runOnAndroidMainThread([] {
+		const QJniObject activity = QNativeInterface::QAndroidApplication::context();
+		const QJniObject action = QJniObject::fromString(QStringLiteral("android.settings.VPN_SETTINGS"));
+		QJniObject intent("android/content/Intent", "(Ljava/lang/String;)V", action.object<jstring>());
+		if (intent.isValid()) {
+			constexpr int new_task = 0x10000000;
+			intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;", new_task);
+			activity.callMethod<void>("startActivity", "(Landroid/content/Intent;)V", intent.object<jobject>());
+		}
+		return QVariant{};
+	});
+#else
+	if (!QProcess::startDetached(QStringLiteral("gnome-control-center"), {QStringLiteral("network")})) {
+		QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/proxy-guide")));
+	}
+#endif
+}
+
+void MistViewModel::openProxyGuide() {
+	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/proxy-guide")));
+}
+
 void MistViewModel::handleEvent(const mist::Json& event) {
 	const std::string type = event.value("type", "");
 	if (type == "identity_updated") {
@@ -829,6 +960,34 @@ void MistViewModel::tick() {
 		identity_progress_ = next_progress;
 		emit identityTimingChanged();
 	}
+}
+
+void MistViewModel::updateNetworkPrivacyState() {
+	const bool old_detected = proxy_or_vpn_detected_;
+	const bool old_required = networkPrivacyConfirmationRequired();
+	const QString old_status = network_privacy_status_;
+	const NetworkPrivacyProbe probe = detectNetworkPrivacy();
+	proxy_or_vpn_detected_ = probe.detected;
+	network_privacy_status_ = chinese_ ? probe.detail_zh : probe.detail_en;
+	if (probe.proxy_url.isEmpty()) qunsetenv("MIST_SYSTEM_PROXY_URL");
+	else qputenv("MIST_SYSTEM_PROXY_URL", probe.proxy_url.toUtf8());
+	if (old_detected != proxy_or_vpn_detected_ || old_required != networkPrivacyConfirmationRequired() ||
+		old_status != network_privacy_status_) {
+		emit networkPrivacyChanged();
+	}
+}
+
+void MistViewModel::startClientIfAllowed() {
+	if (!client_ || client_started_) return;
+	if (networkPrivacyConfirmationRequired()) {
+		setStatus(chinese_ ? QStringLiteral("等待代理/VPN确认") : QStringLiteral("Proxy/VPN confirmation required"));
+		return;
+	}
+	client_started_ = true;
+	const auto client = client_;
+	futures_.addFuture(QtConcurrent::run([client] { client->start(); }));
+	refreshIdentity();
+	setStatus(bound_ ? QStringLiteral("Connecting") : QStringLiteral("Authenticator required"));
 }
 
 void MistViewModel::updateCaptureProtection() {
