@@ -100,6 +100,7 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(double updateProgress READ updateProgress NOTIFY updateChanged)
 	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
 	Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
+	Q_PROPERTY(bool updateChecking READ updateChecking NOTIFY updateChanged)
 	Q_PROPERTY(QAbstractItemModel* messages READ messages CONSTANT)
 
 public:
@@ -144,6 +145,7 @@ public:
 	double updateProgress() const { return update_progress_; }
 	QString latestVersion() const { return latest_version_; }
 	QString updateStatus() const { return update_status_; }
+	bool updateChecking() const { return update_checking_; }
 	QAbstractItemModel* messages() { return &messages_; }
 
 	void setDarkMode(bool value);
@@ -158,6 +160,7 @@ public:
 	Q_INVOKABLE void connectTarget(const QString& target, bool keep, int ttlMs, int maxMessages);
 	Q_INVOKABLE void redeemKey(const QString& key, bool keep, int ttlMs, int maxMessages);
 	Q_INVOKABLE void setComposeBurn(bool enabled);
+	Q_INVOKABLE void checkForUpdate();
 	Q_INVOKABLE void installUpdate();
 	Q_INVOKABLE void acceptIncoming();
 	Q_INVOKABLE void declineIncoming();
@@ -250,6 +253,7 @@ private:
 	bool client_started_ = false;
 	QString network_privacy_status_;
 	bool update_required_ = false;
+	bool update_checking_ = false;
 	double update_progress_ = 0.0;
 	QString latest_version_;
 	QString update_url_;

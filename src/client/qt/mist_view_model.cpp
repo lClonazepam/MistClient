@@ -602,6 +602,50 @@ void MistViewModel::setComposeBurn(bool enabled) {
 	updateCaptureProtection();
 }
 
+void MistViewModel::checkForUpdate() {
+	if (!client_ || update_checking_) return;
+	update_checking_ = true;
+	update_status_ = chinese_ ? QStringLiteral("正在检查版本") : QStringLiteral("Checking for updates");
+	emit updateChanged();
+	const auto client = client_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard] {
+		mist::Json policy;
+		QString message;
+		try {
+			policy = client->check_update_policy();
+		}
+		catch (const std::exception& error) {
+			message = QString::fromUtf8(error.what());
+		}
+		postToGui(guard, [policy, message](MistViewModel& view) {
+			view.update_checking_ = false;
+			if (!message.isEmpty()) {
+				view.update_status_ = view.chinese_ ? QStringLiteral("版本检查失败") : QStringLiteral("Version check failed");
+				emit view.updateChanged();
+				view.showToast(friendlyError(message, view.chinese_));
+				return;
+			}
+			if (policy.value("update_required", false) || policy.value("update_available", false)) {
+				view.update_required_ = true;
+				view.latest_version_ = QString::fromStdString(policy.value("latest_version", ""));
+				view.update_url_ = QString::fromStdString(policy.value("update_url", ""));
+				view.update_sha256_ = QString::fromStdString(policy.value("update_sha256", ""));
+				view.update_signature_ = QString::fromStdString(policy.value("update_signature", ""));
+				view.update_status_ = policy.value("update_required", false)
+					? (view.chinese_ ? QStringLiteral("必须更新后才能继续联网") : QStringLiteral("Update required to reconnect"))
+					: (view.chinese_ ? QStringLiteral("发现新版本") : QStringLiteral("New version available"));
+				view.update_progress_ = 0.0;
+				emit view.updateChanged();
+				return;
+			}
+			view.update_status_ = view.chinese_ ? QStringLiteral("已是最新版本") : QStringLiteral("MIST is up to date");
+			emit view.updateChanged();
+			view.showToast(view.update_status_);
+		});
+	}));
+}
+
 void MistViewModel::installUpdate() {
 	if (!update_required_ || update_url_.isEmpty() || network_.findChild<QNetworkReply*>()) return;
 	const QUrl url(update_url_);

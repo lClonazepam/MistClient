@@ -28,7 +28,7 @@ using mist::Json;
 namespace {
 
 #ifndef MIST_SERVER_VERSION
-#define MIST_SERVER_VERSION "0.6.4"
+#define MIST_SERVER_VERSION "0.6.5"
 #endif
 
 using Clock = std::chrono::steady_clock;

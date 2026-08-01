@@ -73,6 +73,7 @@ public:
 	bool confirm_totp_binding(const std::string& code);
 	void reset_totp_binding();
 	void emergency_stop();
+	Json check_update_policy();
 	bool install_update(const Json& policy, std::string& error);
 
 	ClientIdentity identity() const;

@@ -1295,6 +1295,13 @@ ApplicationWindow {
                                     reducedMotion: mist.reducedMotion
                                     onToggled: function(value) { mist.reducedMotion = value }
                                 }
+                                MistButton {
+                                    text: mist.updateChecking
+                                        ? (mist.chinese ? "正在检查版本" : "Checking...")
+                                        : (mist.chinese ? "检查版本" : "Check version")
+                                    enabled: !mist.updateChecking
+                                    onClicked: mist.checkForUpdate()
+                                }
                                 Item { width: 1; height: 36 }
                                 Text {
                                     text: mist.chinese ? "连接路线" : "Connection route"
@@ -1939,7 +1946,7 @@ ApplicationWindow {
 			spacing: 16
 			Text {
 				width: parent.width
-				text: mist.chinese ? "需要更新 MIST" : "MIST update required"
+				text: mist.chinese ? "MIST 更新" : "MIST update"
 				color: app.textPrimary
 				font.pixelSize: 24
 				font.weight: Font.DemiBold

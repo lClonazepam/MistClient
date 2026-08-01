@@ -41,7 +41,7 @@ namespace mist {
 namespace {
 
 #ifndef MIST_CLIENT_VERSION
-#define MIST_CLIENT_VERSION "0.6.4"
+#define MIST_CLIENT_VERSION "0.6.5"
 #endif
 
 constexpr const char* kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
@@ -973,12 +973,21 @@ void Client::emit_update_required(const Json& source_policy) {
 	emit_event(policy);
 }
 
+Json Client::check_update_policy() {
+	return post_json("/version/check", Json{
+		{"client_version", MIST_CLIENT_VERSION},
+		{"client_platform", client_platform()},
+		{"client_flavor", client_flavor()}
+	});
+}
+
 bool Client::install_update(const Json& policy, std::string& error) {
 	const std::string url = policy.value("update_url", "");
 	const std::string sha256 = lowercase(policy.value("update_sha256", ""));
 	const std::string signature = policy.value("update_signature", "");
-	if (!update_version_less(policy.value("current_version", MIST_CLIENT_VERSION),
-		policy.value("minimum_version", MIST_CLIENT_VERSION))) {
+	if (!policy.value("update_required", false) && !policy.value("update_available", false) &&
+		!update_version_less(policy.value("current_version", MIST_CLIENT_VERSION),
+			policy.value("latest_version", MIST_CLIENT_VERSION))) {
 		error = "update_not_required";
 		return false;
 	}
