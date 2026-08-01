@@ -8,9 +8,12 @@
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -25,7 +28,7 @@ using mist::Json;
 namespace {
 
 #ifndef MIST_SERVER_VERSION
-#define MIST_SERVER_VERSION "0.6.3"
+#define MIST_SERVER_VERSION "0.6.4"
 #endif
 
 using Clock = std::chrono::steady_clock;
@@ -64,6 +67,9 @@ struct Config {
 	std::string android_lite_update_sha256;
 	std::string android_lite_update_signature;
 	std::string android_lite_update_file;
+	std::string relay_storage_dir = "/tmp/mist-relay";
+	std::uint64_t max_relay_file_bytes = 512ULL * 1024ULL * 1024ULL;
+	std::size_t max_relay_transfers = 256;
 };
 
 struct SessionPolicy {
@@ -105,6 +111,18 @@ struct Session {
 	bool keep_alive = false;
 };
 
+struct RelayTransfer {
+	std::string transfer_id;
+	std::string session_id;
+	std::string uploader_client_id;
+	std::string receiver_client_id;
+	TimePoint expires_at;
+	std::uint64_t size = 0;
+	std::uint64_t chunk_size = 0;
+	std::uint64_t chunk_count = 0;
+	std::vector<bool> chunks;
+};
+
 struct ServerState {
 	// TODO: Break up this祖传大锁 before HA/multi-instance: rate buckets, identities, sessions, and inboxes need separate locks or external state.
 	// TODO: Persist identities, one-time keys, and resumable session metadata before claiming crash-safe transfers.
@@ -114,6 +132,7 @@ struct ServerState {
 	std::unordered_map<std::string, OneTimeKey> one_time_keys;
 	std::unordered_map<std::string, OneTimeKey> used_one_time_keys;
 	std::unordered_map<std::string, Session> sessions;
+	std::unordered_map<std::string, RelayTransfer> relay_transfers;
 	std::unordered_map<std::string, std::deque<Json>> inboxes;
 	std::unordered_map<std::string, std::pair<std::size_t, TimePoint>> rate;
 };
@@ -146,6 +165,53 @@ std::string makesessionid() {
 
 Json error_json(const std::string& error) {
 	return Json{{"error", error}};
+}
+
+bool valid_transfer_id(const std::string& value) {
+	static const std::regex pattern("[A-Za-z0-9_-]{20,128}");
+	return std::regex_match(value, pattern);
+}
+
+std::filesystem::path relay_transfer_dir(const std::string& transfer_id) {
+	if (!valid_transfer_id(transfer_id)) throw std::runtime_error("invalid_transfer_id");
+	return std::filesystem::path(config.relay_storage_dir) / transfer_id;
+}
+
+std::filesystem::path relay_chunk_path(const std::string& transfer_id, std::uint64_t index) {
+	return relay_transfer_dir(transfer_id) / (std::to_string(index) + ".json");
+}
+
+Json validate_relay_offer(const Json& offer) {
+	if (!offer.is_object() || offer.value("kind", "") != "file_offer" || offer.value("version", 0) != 1) {
+		throw std::runtime_error("invalid_file_offer");
+	}
+	const std::string transfer_id = offer.value("transfer_id", "");
+	const std::string hash = offer.value("sha256", "");
+	const auto size = offer.value("size", config.max_relay_file_bytes + 1);
+	const auto chunk_size = offer.value("chunk_size", 0ULL);
+	const auto chunk_count = offer.value("chunk_count", 0ULL);
+	if (!valid_transfer_id(transfer_id) || !std::regex_match(hash, std::regex("[0-9a-f]{64}"))) {
+		throw std::runtime_error("invalid_file_integrity_metadata");
+	}
+	if (size > config.max_relay_file_bytes || chunk_size < 64 * 1024 || chunk_size > 1024 * 1024) {
+		throw std::runtime_error("relay_file_too_large");
+	}
+	const std::uint64_t expected_count = size == 0 ? 0 : (size + chunk_size - 1) / chunk_size;
+	if (chunk_count != expected_count) throw std::runtime_error("invalid_file_integrity_metadata");
+	return Json{
+		{"transfer_id", transfer_id},
+		{"size", size},
+		{"chunk_size", chunk_size},
+		{"chunk_count", chunk_count}
+	};
+}
+
+bool valid_envelope(const Json& envelope) {
+	return envelope.is_object() && envelope.value("alg", "") == "X25519-A256GCM" &&
+		envelope.contains("iv") && envelope["iv"].is_string() &&
+		envelope.contains("ciphertext") && envelope["ciphertext"].is_string() &&
+		envelope.contains("tag") && envelope["tag"].is_string() &&
+		envelope.dump().size() <= config.max_payload_bytes;
 }
 
 std::vector<int> version_parts(const std::string& version) {
@@ -328,6 +394,16 @@ void force_client_offline_locked(const std::string& client_id) {
 		push_event_locked(peer, Json{
 			{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "peer_outdated"}
 		});
+		for (auto relay = state.relay_transfers.begin(); relay != state.relay_transfers.end();) {
+			if (relay->second.session_id == it->second.id) {
+				std::error_code ignored;
+				std::filesystem::remove_all(relay_transfer_dir(relay->first), ignored);
+				relay = state.relay_transfers.erase(relay);
+			}
+			else {
+				++relay;
+			}
+		}
 		it = state.sessions.erase(it);
 	}
 	for (auto it = state.temp_routes.begin(); it != state.temp_routes.end();) {
@@ -664,6 +740,116 @@ Json relay_message(const Json& body) {
 	return Json{{"message_id", message_id}, {"remaining_messages", remaining}};
 }
 
+Json create_relay_transfer(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const Json metadata = validate_relay_offer(body.value("offer", Json::object()));
+	const std::string transfer_id = metadata.at("transfer_id").get<std::string>();
+
+	std::lock_guard<std::mutex> lock(state.mutex);
+	Session& session = require_active_session_locked(session_id);
+	if (!session.keep_alive) throw std::runtime_error("relay_requires_persistent_session");
+	const std::string peer = peer_for_locked(session, client_id);
+	require_identity_locked(peer);
+	if (state.relay_transfers.size() >= config.max_relay_transfers) {
+		throw std::runtime_error("too_many_relay_transfers");
+	}
+	if (state.relay_transfers.count(transfer_id)) throw std::runtime_error("relay_transfer_exists");
+	std::filesystem::create_directories(relay_transfer_dir(transfer_id));
+	RelayTransfer transfer;
+	transfer.transfer_id = transfer_id;
+	transfer.session_id = session_id;
+	transfer.uploader_client_id = client_id;
+	transfer.receiver_client_id = peer;
+	transfer.expires_at = std::min(session.expires_at, now() + std::chrono::minutes(30));
+	transfer.size = metadata.at("size").get<std::uint64_t>();
+	transfer.chunk_size = metadata.at("chunk_size").get<std::uint64_t>();
+	transfer.chunk_count = metadata.at("chunk_count").get<std::uint64_t>();
+	transfer.chunks.assign(static_cast<std::size_t>(transfer.chunk_count), false);
+	state.relay_transfers[transfer_id] = std::move(transfer);
+	return Json{{"relay", Json{
+		{"mode", "server"},
+		{"transfer_id", transfer_id},
+		{"expires_at", steady_deadline_unix_ms(state.relay_transfers.at(transfer_id).expires_at)}
+	}}};
+}
+
+Json upload_relay_chunk(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const std::string transfer_id = body.value("transfer_id", "");
+	const auto index = body.value("index", std::numeric_limits<std::uint64_t>::max());
+	const Json envelope = body.value("envelope", Json::object());
+	if (!valid_transfer_id(transfer_id) || !valid_envelope(envelope)) throw std::runtime_error("invalid_relay_chunk");
+
+	{
+		std::lock_guard<std::mutex> lock(state.mutex);
+		auto it = state.relay_transfers.find(transfer_id);
+		if (it == state.relay_transfers.end() || it->second.expires_at <= now()) {
+			throw std::runtime_error("relay_transfer_not_found");
+		}
+		RelayTransfer& transfer = it->second;
+		if (transfer.session_id != session_id || transfer.uploader_client_id != client_id) {
+			throw std::runtime_error("not_relay_uploader");
+		}
+		require_active_session_locked(session_id);
+		if (index >= transfer.chunk_count) throw std::runtime_error("relay_chunk_out_of_range");
+	}
+
+	std::filesystem::create_directories(relay_transfer_dir(transfer_id));
+	const auto path = relay_chunk_path(transfer_id, index);
+	const auto temporary = path.string() + ".tmp";
+	{
+		std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+		if (!output) throw std::runtime_error("relay_chunk_write_failed");
+		output << envelope.dump();
+		if (!output.good()) throw std::runtime_error("relay_chunk_write_failed");
+	}
+	std::error_code error;
+	std::filesystem::rename(temporary, path, error);
+	if (error) {
+		std::filesystem::remove(path, error);
+		std::filesystem::rename(temporary, path, error);
+		if (error) throw std::runtime_error("relay_chunk_write_failed");
+	}
+
+	std::lock_guard<std::mutex> lock(state.mutex);
+	auto it = state.relay_transfers.find(transfer_id);
+	if (it != state.relay_transfers.end() && index < it->second.chunks.size()) it->second.chunks[static_cast<std::size_t>(index)] = true;
+	return Json{{"ok", true}, {"transfer_id", transfer_id}, {"index", index}};
+}
+
+Json fetch_relay_chunk(const Json& body) {
+	const std::string client_id = body.value("client_id", "");
+	const std::string session_id = body.value("session_id", "");
+	const std::string transfer_id = body.value("transfer_id", "");
+	const auto index = body.value("index", std::numeric_limits<std::uint64_t>::max());
+	if (!valid_transfer_id(transfer_id)) throw std::runtime_error("invalid_transfer_id");
+	{
+		std::lock_guard<std::mutex> lock(state.mutex);
+		auto it = state.relay_transfers.find(transfer_id);
+		if (it == state.relay_transfers.end() || it->second.expires_at <= now()) {
+			throw std::runtime_error("relay_transfer_not_found");
+		}
+		const RelayTransfer& transfer = it->second;
+		if (transfer.session_id != session_id || transfer.receiver_client_id != client_id) {
+			throw std::runtime_error("not_relay_receiver");
+		}
+		require_active_session_locked(session_id);
+		if (index >= transfer.chunk_count || index >= transfer.chunks.size() ||
+			!transfer.chunks[static_cast<std::size_t>(index)]) {
+			throw std::runtime_error("relay_chunk_not_ready");
+		}
+	}
+	std::ifstream input(relay_chunk_path(transfer_id, index), std::ios::binary);
+	if (!input) throw std::runtime_error("relay_chunk_not_ready");
+	const std::string body_text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+	if (body_text.size() > config.max_payload_bytes) throw std::runtime_error("relay_chunk_too_large");
+	const Json envelope = Json::parse(body_text);
+	if (!valid_envelope(envelope)) throw std::runtime_error("invalid_relay_chunk");
+	return Json{{"envelope", envelope}};
+}
+
 Json read_receipt(const Json& body) {
 	const std::string client_id = body.value("client_id", "");
 	const std::string session_id = body.value("session_id", "");
@@ -710,6 +896,16 @@ Json close_session(const Json& body) {
 	const auto a = it->second.initiator_client_id;
 	const auto b = it->second.target_client_id;
 	state.sessions.erase(it);
+	for (auto relay = state.relay_transfers.begin(); relay != state.relay_transfers.end();) {
+		if (relay->second.session_id == session_id) {
+			std::error_code ignored;
+			std::filesystem::remove_all(relay_transfer_dir(relay->first), ignored);
+			relay = state.relay_transfers.erase(relay);
+		}
+		else {
+			++relay;
+		}
+	}
 	push_event_locked(a, Json{{"type", "session_closed"}, {"session_id", session_id}, {"reason", reason}});
 	push_event_locked(b, Json{{"type", "session_closed"}, {"session_id", session_id}, {"reason", reason}});
 	return Json{{"session_id", session_id}, {"status", "closed"}};
@@ -743,6 +939,16 @@ Json emergency_stop(const Json& body) {
 		if (it->second.initiator_client_id == client_id || it->second.target_client_id == client_id) {
 			const auto peer = it->second.initiator_client_id == client_id ? it->second.target_client_id : it->second.initiator_client_id;
 			push_event_locked(peer, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "emergency_stop"}});
+			for (auto relay = state.relay_transfers.begin(); relay != state.relay_transfers.end();) {
+				if (relay->second.session_id == it->second.id) {
+					std::error_code ignored;
+					std::filesystem::remove_all(relay_transfer_dir(relay->first), ignored);
+					relay = state.relay_transfers.erase(relay);
+				}
+				else {
+					++relay;
+				}
+			}
 			it = state.sessions.erase(it);
 		}
 		else {
@@ -782,7 +988,27 @@ void cleanup_loop() {
 			if (it->second.expires_at <= t) {
 				push_event_locked(it->second.initiator_client_id, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "expired"}});
 				push_event_locked(it->second.target_client_id, Json{{"type", "session_closed"}, {"session_id", it->second.id}, {"reason", "expired"}});
+				for (auto relay = state.relay_transfers.begin(); relay != state.relay_transfers.end();) {
+					if (relay->second.session_id == it->second.id) {
+						std::error_code ignored;
+						std::filesystem::remove_all(relay_transfer_dir(relay->first), ignored);
+						relay = state.relay_transfers.erase(relay);
+					}
+					else {
+						++relay;
+					}
+				}
 				it = state.sessions.erase(it);
+			}
+			else {
+				++it;
+			}
+		}
+		for (auto it = state.relay_transfers.begin(); it != state.relay_transfers.end();) {
+			if (it->second.expires_at <= t || !state.sessions.count(it->second.session_id)) {
+				std::error_code ignored;
+				std::filesystem::remove_all(relay_transfer_dir(it->first), ignored);
+				it = state.relay_transfers.erase(it);
 			}
 			else {
 				++it;
@@ -795,14 +1021,15 @@ void cleanup_loop() {
 	}
 }
 
-void post(httplib::Server& server, const std::string& path, Json (*handler)(const Json&), bool auth = true) {
-	server.Post(path, [handler, auth](const httplib::Request& req, httplib::Response& res) {
+void post(httplib::Server& server, const std::string& path, Json (*handler)(const Json&),
+	bool auth = true, std::size_t limit = 180) {
+	server.Post(path, [handler, auth, limit](const httplib::Request& req, httplib::Response& res) {
 		const auto body = parse_body(req, res);
 		if (!body) return;
 		if (auth && !authenticate(req, *body, res)) return;
 		const std::string client_id = auth
 			? body->value("client_id", body->value("initiator_client_id", "")) : std::string{};
-		if (!rate_limit(req, res, client_id)) return;
+		if (!rate_limit(req, res, client_id, limit)) return;
 		try {
 			respond(res, 200, handler(*body));
 		}
@@ -845,6 +1072,8 @@ void parse_args(int argc, char** argv) {
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256_ANDROID_LITE")) config.android_lite_update_sha256 = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_ANDROID_LITE")) config.android_lite_update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_FILE_ANDROID_LITE")) config.android_lite_update_file = value;
+	if (const char* value = std::getenv("MIST_RELAY_STORAGE_DIR")) config.relay_storage_dir = value;
+	if (const char* value = std::getenv("MIST_RELAY_MAX_FILE_BYTES")) config.max_relay_file_bytes = std::stoull(value);
 }
 
 void update_download(httplib::Server& server, const std::string& route,
@@ -870,13 +1099,15 @@ int main(int argc, char** argv) {
 		server.set_payload_max_length(config.max_payload_bytes + 65536);
 		server.set_read_timeout(15, 0);
 		server.set_write_timeout(90, 0);
+		std::filesystem::create_directories(config.relay_storage_dir);
 
 		server.Get("/health", [](const httplib::Request&, httplib::Response& res) {
 			std::lock_guard<std::mutex> lock(state.mutex);
 			respond(res, 200, Json{
 				{"ok", true},
 					{"identities", state.identities.size()},
-					{"sessions", state.sessions.size()}
+					{"sessions", state.sessions.size()},
+					{"relay_transfers", state.relay_transfers.size()}
 			});
 		});
 
@@ -895,6 +1126,9 @@ int main(int argc, char** argv) {
 		post(server, "/session/create", create_session);
 		post(server, "/session/accept", accept_session);
 		post(server, "/session/relay", relay_message);
+		post(server, "/transfer/relay/create", create_relay_transfer, true, 120);
+		post(server, "/transfer/relay/chunk", upload_relay_chunk, true, 2400);
+		post(server, "/transfer/relay/fetch", fetch_relay_chunk, true, 2400);
 		post(server, "/message/read", read_receipt);
 		post(server, "/session/extend", extend_session);
 		post(server, "/session/close", close_session);

@@ -5,7 +5,7 @@
   #error OutputDir must point to the release output directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.6.3"
+  #define AppVersion "0.6.4"
 #endif
 #ifndef RepoRoot
   #error RepoRoot must point to the repository root

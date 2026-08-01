@@ -3,7 +3,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/server/Dockerfile
-    image: mist-mvp-server-cpp:0.6.3
+    image: mist-mvp-server-cpp:0.6.4
     container_name: mist-mvp-server
     restart: unless-stopped
     init: true
@@ -18,33 +18,36 @@ services:
     environment:
       PORT: "18080"
       HOST: "0.0.0.0"
-      MIST_MIN_CLIENT_VERSION: "${MIST_MIN_CLIENT_VERSION:-0.6.2}"
-      MIST_LATEST_CLIENT_VERSION: "${MIST_LATEST_CLIENT_VERSION:-0.6.3}"
+      MIST_MIN_CLIENT_VERSION: "${MIST_MIN_CLIENT_VERSION:-0.6.3}"
+      MIST_LATEST_CLIENT_VERSION: "${MIST_LATEST_CLIENT_VERSION:-0.6.4}"
       MIST_UPDATE_URL: "${MIST_UPDATE_URL:-}"
       MIST_UPDATE_SHA256: "${MIST_UPDATE_SHA256:-}"
       MIST_UPDATE_SIGNATURE: "${MIST_UPDATE_SIGNATURE:-}"
       MIST_UPDATE_URL_WINDOWS: "${MIST_UPDATE_URL_WINDOWS:-https://pct.monster/mist-api/updates/windows}"
       MIST_UPDATE_SHA256_WINDOWS: "${MIST_UPDATE_SHA256_WINDOWS:-}"
       MIST_UPDATE_SIGNATURE_WINDOWS: "${MIST_UPDATE_SIGNATURE_WINDOWS:-}"
-      MIST_UPDATE_FILE_WINDOWS: "/app/updates/MIST-Desktop-0.6.3-Setup-x64.exe"
+      MIST_UPDATE_FILE_WINDOWS: "/app/updates/MIST-Desktop-0.6.4-Setup-x64.exe"
       MIST_UPDATE_URL_LINUX: "${MIST_UPDATE_URL_LINUX:-https://pct.monster/mist-api/updates/linux}"
       MIST_UPDATE_SHA256_LINUX: "${MIST_UPDATE_SHA256_LINUX:-}"
       MIST_UPDATE_SIGNATURE_LINUX: "${MIST_UPDATE_SIGNATURE_LINUX:-}"
-      MIST_UPDATE_FILE_LINUX: "/app/updates/mist-desktop_0.6.3_amd64.deb"
+      MIST_UPDATE_FILE_LINUX: "/app/updates/mist-desktop_0.6.4_amd64.deb"
       MIST_UPDATE_URL_ANDROID: "${MIST_UPDATE_URL_ANDROID:-https://pct.monster/mist-api/updates/android}"
       MIST_UPDATE_SHA256_ANDROID: "${MIST_UPDATE_SHA256_ANDROID:-}"
       MIST_UPDATE_SIGNATURE_ANDROID: "${MIST_UPDATE_SIGNATURE_ANDROID:-}"
-      MIST_UPDATE_FILE_ANDROID: "/app/updates/MIST-Android-Full-0.6.3.apk"
+      MIST_UPDATE_FILE_ANDROID: "/app/updates/MIST-Android-Full-0.6.4.apk"
       MIST_UPDATE_URL_ANDROID_LITE: "${MIST_UPDATE_URL_ANDROID_LITE:-https://pct.monster/mist-api/updates/android-lite}"
       MIST_UPDATE_SHA256_ANDROID_LITE: "${MIST_UPDATE_SHA256_ANDROID_LITE:-}"
       MIST_UPDATE_SIGNATURE_ANDROID_LITE: "${MIST_UPDATE_SIGNATURE_ANDROID_LITE:-}"
-      MIST_UPDATE_FILE_ANDROID_LITE: "/app/updates/MIST-Android-Lite-0.6.3.apk"
+      MIST_UPDATE_FILE_ANDROID_LITE: "/app/updates/MIST-Android-Lite-0.6.4.apk"
+      MIST_RELAY_STORAGE_DIR: "/app/relay"
+      MIST_RELAY_MAX_FILE_BYTES: "${MIST_RELAY_MAX_FILE_BYTES:-536870912}"
     ports:
       - "127.0.0.1:18080:18080/tcp"
     tmpfs:
       - /tmp:size=32m,noexec,nosuid,nodev
     volumes:
       - /opt/mist-updates:/app/updates:ro
+      - mist_relay:/app/relay:rw
     networks:
       - mist_runtime
     logging:
@@ -56,3 +59,7 @@ services:
 networks:
   mist_runtime:
     name: mist_runtime
+
+volumes:
+  mist_relay:
+    name: mist_relay

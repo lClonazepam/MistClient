@@ -72,6 +72,29 @@ int main(int argc, char* argv[]) {
 		left.close();
 		right.close();
 
+		auto relay_only = offer;
+		relay_only["endpoints"] = mist::Json::array();
+		relay_only["relay"] = mist::Json{{"mode", "server"}, {"transfer_id", offer.at("transfer_id")}};
+		mist::validate_file_offer(relay_only);
+		const auto relayed = receiver.download(relay_only, key, destination_directory.u8string(), {},
+			[&sender, id = offer.at("transfer_id").get<std::string>()](std::uint64_t index) {
+				return sender.relay_chunk(id, index);
+			});
+		const auto relay_downloaded = std::filesystem::u8path(relayed.at("path").get<std::string>());
+		std::ifstream relay_left(source, std::ios::binary);
+		std::ifstream relay_right(relay_downloaded, std::ios::binary);
+		require(std::equal(std::istreambuf_iterator<char>(relay_left), {}, std::istreambuf_iterator<char>(relay_right)),
+			"relay_download_content_mismatch");
+		relay_left.close();
+		relay_right.close();
+
+		auto no_route = offer;
+		no_route["endpoints"] = mist::Json::array();
+		bool no_route_rejected = false;
+		try { mist::validate_file_offer(no_route); }
+		catch (...) { no_route_rejected = true; }
+		require(no_route_rejected, "route_less_offer_not_rejected");
+
 		auto invalid_token = offer;
 		invalid_token["token"] = std::string(43, 'x');
 		bool token_rejected = false;

@@ -24,7 +24,9 @@ FROM debian:bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates libssl3 \
   && rm -rf /var/lib/apt/lists/* \
-  && useradd --system --home /nonexistent --shell /usr/sbin/nologin mist
+  && useradd --system --home /nonexistent --shell /usr/sbin/nologin mist \
+  && mkdir -p /app/relay \
+  && chown mist:mist /app/relay
 
 WORKDIR /app
 COPY --from=build /src/build/mist_server /app/mist_server

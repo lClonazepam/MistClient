@@ -4,7 +4,10 @@ MIST is licensed under the GNU Affero General Public License, version 3. See `LI
 
 Mist is a short-lived identity and encrypted relay MVP.
 
-The server is a C++ process designed to run inside Docker. It keeps only in-memory TTL state: current temporary IDs, one-time keys, pending offers, active sessions, and short inbox queues.
+The server is a C++ process designed to run inside Docker. It keeps TTL state for
+current temporary IDs, one-time keys, pending offers, active sessions, short inbox
+queues, and encrypted relay chunks for file transfers that cannot connect peer to
+peer.
 
 The client has a shared C++ protocol core, a cross-platform CLI, a native Win32 GUI, and a Linux GTK GUI. It creates an ephemeral X25519 key pair for each run, derives session keys locally, encrypts messages with AES-256-GCM, and sends only ciphertext envelopes through the server.
 
@@ -70,16 +73,18 @@ powershell -ExecutionPolicy Bypass -File packaging/windows/Build-WindowsInstalle
 
 The default release destination is `E:\Mistrelease`.
 
-## Direct file extraction
+## P2P file extraction with relay fallback
 
 The Qt desktop client can offer a file during a persistent encrypted session. The
 receiver sees the file name and size before choosing whether and where to download
-it. File bytes travel directly between reachable peer addresses in encrypted 256 KiB
-chunks. Each chunk is bound to the transfer ID and index with AES-256-GCM, and the
-completed `.part` file is renamed only after its SHA-256 hash is verified.
+it. File bytes are encrypted in 256 KiB chunks. Each chunk is bound to the transfer
+ID and index with AES-256-GCM, and the completed `.part` file is renamed only after
+its SHA-256 hash is verified.
 
-This release supports LAN, VPN, and otherwise directly reachable IPv4 peers. It does
-not claim automatic cross-NAT traversal; that requires a later ICE/STUN/TURN transport.
+Receivers first try every direct peer candidate, including LAN/VPN IPv4 and usable
+IPv6 addresses. If those P2P attempts fail, the same already-encrypted chunk is
+fetched from the authenticated server relay. The relay is session-bound, stores only
+ciphertext envelopes, and is cleaned up when the session or transfer TTL expires.
 
 ## Run
 

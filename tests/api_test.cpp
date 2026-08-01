@@ -216,6 +216,45 @@ int main(int argc, char** argv) {
 			{"client_id", alice_id}, {"session_id", receiver_policy_session_id},
 			{"envelope", mist::encrypt_json(receiver_policy_key, Json{{"text", "second"}})}
 		});
+		const std::string relay_transfer_id = mist::randombase64url(24);
+		const Json relay_offer{
+			{"kind", "file_offer"},
+			{"version", 1},
+			{"transfer_id", relay_transfer_id},
+			{"name", "relay.bin"},
+			{"size", 12},
+			{"sha256", std::string(64, 'a')},
+			{"chunk_size", 262144},
+			{"chunk_count", 1},
+			{"expires_at", 4102444800000LL},
+			{"endpoints", Json::array()},
+			{"token", mist::randombase64url(32)}
+		};
+		const auto relay_created = api.post("/transfer/relay/create", Json{
+			{"client_id", alice_id}, {"session_id", receiver_policy_session_id}, {"offer", relay_offer}
+		});
+		require(relay_created["relay"].value("mode", "") == "server", "relay_create_failed");
+		const Json relay_envelope = mist::encrypt_json(receiver_policy_key, Json{{"bytes", "hello-relay"}});
+		api.post("/transfer/relay/chunk", Json{
+			{"client_id", alice_id},
+			{"session_id", receiver_policy_session_id},
+			{"transfer_id", relay_transfer_id},
+			{"index", 0},
+			{"envelope", relay_envelope}
+		});
+		api.post("/transfer/relay/fetch", Json{
+			{"client_id", alice_id},
+			{"session_id", receiver_policy_session_id},
+			{"transfer_id", relay_transfer_id},
+			{"index", 0}
+		}, 422);
+		const auto relay_fetched = api.post("/transfer/relay/fetch", Json{
+			{"client_id", bob_id},
+			{"session_id", receiver_policy_session_id},
+			{"transfer_id", relay_transfer_id},
+			{"index", 0}
+		});
+		require(relay_fetched["envelope"] == relay_envelope, "relay_fetch_mismatch");
 
 		const std::string eve_id = api.add_client();
 		const std::string frank_id = api.add_client();

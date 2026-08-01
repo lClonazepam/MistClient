@@ -37,7 +37,7 @@ namespace mist {
 namespace {
 
 #ifndef MIST_CLIENT_VERSION
-#define MIST_CLIENT_VERSION "0.6.3"
+#define MIST_CLIENT_VERSION "0.6.4"
 #endif
 
 constexpr const char* kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
@@ -867,6 +867,34 @@ Json Client::offer_file(const std::string& session_id, const std::string& file_p
 		session = it->second;
 	}
 	Json offer = file_transfers_.provide(file_path, session.aes_key, session.expires_at);
+	const std::string transfer_id = offer.at("transfer_id").get<std::string>();
+	bool relay_ready = false;
+	try {
+		const Json created = post_json("/transfer/relay/create", Json{
+			{"client_id", client_id_},
+			{"session_id", session_id},
+			{"offer", offer}
+		});
+		offer["relay"] = created.at("relay");
+		const auto chunk_count = offer.at("chunk_count").get<std::uint64_t>();
+		for (std::uint64_t index = 0; index < chunk_count; ++index) {
+			post_json("/transfer/relay/chunk", Json{
+				{"client_id", client_id_},
+				{"session_id", session_id},
+				{"transfer_id", transfer_id},
+				{"index", index},
+				{"envelope", file_transfers_.relay_chunk(transfer_id, index)}
+			});
+		}
+		relay_ready = true;
+	}
+	catch (const std::exception& error) {
+		if (!offer.contains("endpoints") || !offer["endpoints"].is_array() || offer["endpoints"].empty()) {
+			file_transfers_.cancel(transfer_id);
+			throw std::runtime_error(std::string("relay_unavailable:") + error.what());
+		}
+		offer.erase("relay");
+	}
 	try {
 		Json payload = offer;
 		payload["created_at"] = systemtimems();
@@ -880,10 +908,11 @@ Json Client::offer_file(const std::string& session_id, const std::string& file_p
 			session_transfers_[session_id].push_back(offer.at("transfer_id").get<std::string>());
 		}
 		result["offer"] = std::move(offer);
+		result["relay_ready"] = relay_ready;
 		return result;
 	}
 	catch (...) {
-		file_transfers_.cancel(offer.value("transfer_id", ""));
+		file_transfers_.cancel(transfer_id);
 		throw;
 	}
 }
@@ -897,7 +926,22 @@ Json Client::download_file(const std::string& session_id, const Json& offer,
 		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
 		session = it->second;
 	}
-	return file_transfers_.download(offer, session.aes_key, destination_directory, std::move(progress));
+	RelayChunkFetcher relay_fetcher;
+	if (offer.contains("relay") && offer["relay"].is_object() &&
+		offer["relay"].value("mode", "") == "server") {
+		const std::string transfer_id = offer["relay"].value("transfer_id", offer.value("transfer_id", ""));
+		relay_fetcher = [this, session_id, transfer_id](std::uint64_t index) {
+			const Json result = post_json("/transfer/relay/fetch", Json{
+				{"client_id", client_id_},
+				{"session_id", session_id},
+				{"transfer_id", transfer_id},
+				{"index", index}
+			});
+			return result.at("envelope");
+		};
+	}
+	return file_transfers_.download(offer, session.aes_key, destination_directory,
+		std::move(progress), std::move(relay_fetcher));
 }
 
 void Client::acknowledge_message(const std::string& session_id, const std::string& message_id) {

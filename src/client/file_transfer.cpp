@@ -17,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 #include <openssl/evp.h>
 
@@ -82,28 +83,39 @@ std::string sha256_file(const std::filesystem::path& path) {
 	return result.str();
 }
 
-std::vector<std::string> local_ipv4_addresses() {
-	// TODO: Add ICE/STUN/TURN or an encrypted relay fallback; this direct HTTP offer only works on LAN/VPN/reachable IPv4.
-	std::vector<std::string> addresses;
+struct LocalAddress {
+	std::string value;
+	bool ipv6 = false;
+};
+
+std::vector<LocalAddress> local_ip_addresses() {
+	std::vector<LocalAddress> addresses;
 #ifdef _WIN32
 	ULONG size = 16 * 1024;
 	std::vector<unsigned char> storage(size);
 	auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-	ULONG result = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+	ULONG result = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
 		GAA_FLAG_SKIP_DNS_SERVER, nullptr, adapters, &size);
 	if (result == ERROR_BUFFER_OVERFLOW) {
 		storage.resize(size);
 		adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-		result = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+		result = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
 			GAA_FLAG_SKIP_DNS_SERVER, nullptr, adapters, &size);
 	}
 	if (result == NO_ERROR) {
 		for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
 			if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
 			for (auto* item = adapter->FirstUnicastAddress; item; item = item->Next) {
-				char buffer[INET_ADDRSTRLEN]{};
-				auto* address = reinterpret_cast<sockaddr_in*>(item->Address.lpSockaddr);
-				if (inet_ntop(AF_INET, &address->sin_addr, buffer, sizeof(buffer))) addresses.emplace_back(buffer);
+				if (item->Address.lpSockaddr->sa_family == AF_INET) {
+					char buffer[INET_ADDRSTRLEN]{};
+					auto* address = reinterpret_cast<sockaddr_in*>(item->Address.lpSockaddr);
+					if (inet_ntop(AF_INET, &address->sin_addr, buffer, sizeof(buffer))) addresses.push_back({buffer, false});
+				}
+				else if (item->Address.lpSockaddr->sa_family == AF_INET6) {
+					char buffer[INET6_ADDRSTRLEN]{};
+					auto* address = reinterpret_cast<sockaddr_in6*>(item->Address.lpSockaddr);
+					if (inet_ntop(AF_INET6, &address->sin6_addr, buffer, sizeof(buffer))) addresses.push_back({buffer, true});
+				}
 			}
 		}
 	}
@@ -111,17 +123,27 @@ std::vector<std::string> local_ipv4_addresses() {
 	ifaddrs* interfaces = nullptr;
 	if (getifaddrs(&interfaces) == 0) {
 		for (auto* item = interfaces; item; item = item->ifa_next) {
-			if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET ||
-				!(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
-			char buffer[INET_ADDRSTRLEN]{};
-			auto* address = reinterpret_cast<sockaddr_in*>(item->ifa_addr);
-			if (inet_ntop(AF_INET, &address->sin_addr, buffer, sizeof(buffer))) addresses.emplace_back(buffer);
+			if (!item->ifa_addr || !(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
+			if (item->ifa_addr->sa_family == AF_INET) {
+				char buffer[INET_ADDRSTRLEN]{};
+				auto* address = reinterpret_cast<sockaddr_in*>(item->ifa_addr);
+				if (inet_ntop(AF_INET, &address->sin_addr, buffer, sizeof(buffer))) addresses.push_back({buffer, false});
+			}
+			else if (item->ifa_addr->sa_family == AF_INET6) {
+				char buffer[INET6_ADDRSTRLEN]{};
+				auto* address = reinterpret_cast<sockaddr_in6*>(item->ifa_addr);
+				if (inet_ntop(AF_INET6, &address->sin6_addr, buffer, sizeof(buffer))) addresses.push_back({buffer, true});
+			}
 		}
 		freeifaddrs(interfaces);
 	}
 #endif
-	std::sort(addresses.begin(), addresses.end());
-	addresses.erase(std::unique(addresses.begin(), addresses.end()), addresses.end());
+	std::sort(addresses.begin(), addresses.end(), [](const LocalAddress& left, const LocalAddress& right) {
+		return std::tie(left.ipv6, left.value) < std::tie(right.ipv6, right.value);
+	});
+	addresses.erase(std::unique(addresses.begin(), addresses.end(), [](const LocalAddress& left, const LocalAddress& right) {
+		return left.ipv6 == right.ipv6 && left.value == right.value;
+	}), addresses.end());
 	return addresses;
 }
 
@@ -150,16 +172,33 @@ std::filesystem::path available_path(const std::filesystem::path& directory, con
 struct Endpoint {
 	std::string host;
 	int port = 0;
+	bool ipv6 = false;
 };
 
 Endpoint parse_endpoint(const std::string& value) {
-	static const std::regex pattern(R"(^http://([0-9.]+):([0-9]{1,5})$)");
+	static const std::regex ipv4_pattern(R"(^http://([0-9.]+):([0-9]{1,5})$)");
+	static const std::regex ipv6_pattern(R"(^http://\[([0-9A-Fa-f:.]+)\]:([0-9]{1,5})$)");
 	std::smatch match;
-	if (!std::regex_match(value, match, pattern)) throw std::runtime_error("invalid_transfer_endpoint");
+	const bool ipv6 = std::regex_match(value, match, ipv6_pattern);
+	if (!ipv6 && !std::regex_match(value, match, ipv4_pattern)) throw std::runtime_error("invalid_transfer_endpoint");
 	const int port = std::stoi(match[2].str());
 	if (port < 1 || port > 65535) throw std::runtime_error("invalid_transfer_endpoint");
-	in_addr address{};
 	const std::string host = match[1].str();
+	if (ipv6) {
+		in6_addr address{};
+		if (inet_pton(AF_INET6, host.c_str(), &address) != 1) throw std::runtime_error("invalid_transfer_endpoint");
+		const auto first = address.s6_addr[0];
+		const auto second = address.s6_addr[1];
+		bool all_zero = true;
+		for (const auto byte : address.s6_addr) all_zero = all_zero && byte == 0;
+		if (all_zero || (address.s6_addr[15] == 1 && std::all_of(address.s6_addr, address.s6_addr + 15,
+			[](unsigned char byte) { return byte == 0; })) ||
+			first == 0xff || (first == 0xfe && (second & 0xc0) == 0x80)) {
+			throw std::runtime_error("unsafe_transfer_endpoint");
+		}
+		return {host, port, true};
+	}
+	in_addr address{};
 	if (inet_pton(AF_INET, host.c_str(), &address) != 1) throw std::runtime_error("invalid_transfer_endpoint");
 	const std::uint32_t ipv4 = ntohl(address.s_addr);
 	const std::uint8_t first = static_cast<std::uint8_t>(ipv4 >> 24);
@@ -168,7 +207,7 @@ Endpoint parse_endpoint(const std::string& value) {
 	if (first == 0 || first == 127 || (first == 169 && second == 254) || first >= 224 || ipv4 == 0xffffffffU) {
 		throw std::runtime_error("unsafe_transfer_endpoint");
 	}
-	return {host, port};
+	return {host, port, false};
 }
 
 }
@@ -220,10 +259,15 @@ void validate_file_offer(const Json& offer) {
 	if (expires_at <= now_ms() || expires_at > now_ms() + 24LL * 60 * 60 * 1000) {
 		throw std::runtime_error("file_offer_expired");
 	}
+	const bool has_relay = offer.contains("relay") && offer["relay"].is_object() &&
+		offer["relay"].value("mode", "") == "server" &&
+		offer["relay"].value("transfer_id", transfer_id) == transfer_id;
+	if (offer.contains("relay") && !has_relay) throw std::runtime_error("invalid_transfer_relay");
 	if (!offer.contains("endpoints") || !offer["endpoints"].is_array() ||
-		offer["endpoints"].empty() || offer["endpoints"].size() > kMaxEndpoints) {
+		offer["endpoints"].size() > kMaxEndpoints) {
 		throw std::runtime_error("invalid_transfer_endpoints");
 	}
+	if (offer["endpoints"].empty() && !has_relay) throw std::runtime_error("invalid_transfer_endpoints");
 	for (const auto& endpoint : offer["endpoints"]) {
 		if (!endpoint.is_string()) throw std::runtime_error("invalid_transfer_endpoint");
 		parse_endpoint(endpoint.get<std::string>());
@@ -357,15 +401,16 @@ Json FileTransferManager::provide(const std::string& file_path, const std::vecto
 		impl_->transfers_[transfer_id] = {path, token, hash, session_key, size, kChunkSize, expires_at};
 	}
 	Json endpoints = Json::array();
-	for (const auto& address : local_ipv4_addresses()) {
-		const std::string endpoint = "http://" + address + ":" + std::to_string(impl_->port_);
+	for (const auto& address : local_ip_addresses()) {
+		const std::string endpoint = address.ipv6
+			? "http://[" + address.value + "]:" + std::to_string(impl_->port_)
+			: "http://" + address.value + ":" + std::to_string(impl_->port_);
 		try {
 			parse_endpoint(endpoint);
 			if (endpoints.size() < kMaxEndpoints) endpoints.push_back(endpoint);
 		}
 		catch (...) {}
 	}
-	if (endpoints.empty()) throw std::runtime_error("no_reachable_peer_endpoint");
 	return Json{
 		{"kind", "file_offer"}, {"version", 1}, {"transfer_id", transfer_id},
 		{"name", sanitize_file_name(path.filename().u8string())}, {"size", size}, {"sha256", hash},
@@ -374,8 +419,31 @@ Json FileTransferManager::provide(const std::string& file_path, const std::vecto
 	};
 }
 
+Json FileTransferManager::relay_chunk(const std::string& transfer_id, std::uint64_t index) {
+	Impl::Transfer transfer;
+	{
+		std::lock_guard<std::mutex> lock(impl_->transfers_mutex_);
+		const auto found = impl_->transfers_.find(transfer_id);
+		if (found == impl_->transfers_.end()) throw std::runtime_error("transfer_not_found");
+		transfer = found->second;
+	}
+	if (transfer.expires_at <= now_ms()) throw std::runtime_error("file_offer_expired");
+	const std::uint64_t count = transfer.size == 0 ? 0 : (transfer.size + transfer.chunk_size - 1) / transfer.chunk_size;
+	if (index >= count) throw std::runtime_error("chunk_out_of_range");
+	const std::uint64_t offset = index * transfer.chunk_size;
+	const std::uint64_t wanted = std::min(transfer.chunk_size, transfer.size - offset);
+	std::ifstream input(transfer.path, std::ios::binary);
+	if (!input) throw std::runtime_error("file_open_failed");
+	input.seekg(static_cast<std::streamoff>(offset));
+	std::vector<std::uint8_t> bytes(static_cast<std::size_t>(wanted));
+	input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+	if (input.gcount() != static_cast<std::streamsize>(bytes.size())) throw std::runtime_error("file_read_failed");
+	Json identity{{"transfer_id", transfer_id}, {"sha256", transfer.hash}};
+	return encrypt_bytes(transfer.key, bytes, chunk_aad(identity, index));
+}
+
 Json FileTransferManager::download(const Json& offer, const std::vector<std::uint8_t>& session_key,
-	const std::string& destination_directory, TransferProgress progress) {
+	const std::string& destination_directory, TransferProgress progress, RelayChunkFetcher relay_fetcher) {
 	validate_file_offer(offer);
 	if (session_key.size() != 32) throw std::runtime_error("invalid_session_key");
 	const auto directory = std::filesystem::absolute(std::filesystem::u8path(destination_directory));
@@ -390,6 +458,7 @@ Json FileTransferManager::download(const Json& offer, const std::vector<std::uin
 	const auto count = offer.at("chunk_count").get<std::uint64_t>();
 	const auto& endpoints = offer.at("endpoints");
 	std::size_t preferred_endpoint = endpoints.size();
+	bool relay_only = endpoints.empty();
 	const auto cancel_generation = impl_->cancel_generation_.load();
 	std::uint64_t written = 0;
 	try {
@@ -397,7 +466,16 @@ Json FileTransferManager::download(const Json& offer, const std::vector<std::uin
 			if (impl_->cancel_generation_.load() != cancel_generation) throw std::runtime_error("file_transfer_cancelled");
 			bool received = false;
 			std::string last_error = "p2p_peer_unreachable";
-			for (std::size_t attempt = 0; attempt < endpoints.size(); ++attempt) {
+			const auto write_chunk = [&](const Json& envelope) {
+				const auto bytes = decrypt_bytes(session_key, envelope, chunk_aad(offer, index));
+				const auto expected = std::min(offer.at("chunk_size").get<std::uint64_t>(), size - written);
+				if (bytes.size() != expected) throw std::runtime_error("chunk_size_mismatch");
+				output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+				if (!output) throw std::runtime_error("destination_write_failed");
+				written += bytes.size();
+				if (progress) progress(written, size);
+			};
+			for (std::size_t attempt = 0; !relay_only && attempt < endpoints.size(); ++attempt) {
 				try {
 					// Once one peer address works, keep leaning on it; hotspot/VPN address order can be pure chaos.
 					const std::size_t endpoint_index = preferred_endpoint < endpoints.size()
@@ -416,16 +494,20 @@ Json FileTransferManager::download(const Json& offer, const std::vector<std::uin
 						response->get_header_value("Content-Type").find("application/json") != 0) {
 						throw std::runtime_error("peer_response_invalid");
 					}
-					const auto bytes = decrypt_bytes(session_key, Json::parse(response->body), chunk_aad(offer, index));
-					const auto expected = std::min(offer.at("chunk_size").get<std::uint64_t>(), size - written);
-					if (bytes.size() != expected) throw std::runtime_error("chunk_size_mismatch");
-					output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-					if (!output) throw std::runtime_error("destination_write_failed");
-					written += bytes.size();
-					if (progress) progress(written, size);
+					write_chunk(Json::parse(response->body));
 					received = true;
 					preferred_endpoint = endpoint_index;
 					break;
+				}
+				catch (const std::exception& error) {
+					last_error = error.what();
+				}
+			}
+			if (!received && relay_fetcher) {
+				try {
+					write_chunk(relay_fetcher(index));
+					relay_only = true;
+					received = true;
 				}
 				catch (const std::exception& error) {
 					last_error = error.what();
