@@ -87,6 +87,12 @@ ApplicationWindow {
             mist.setReceivePolicy(receiveKeepSwitch.checked, receiveTtlMs(), receiveMessageLimit())
     }
 
+    function burnDurationSeconds() {
+        if (!app.burnMode)
+            return 0
+        return Math.max(5, Math.min(300, burnSeconds.value))
+    }
+
     Behavior on appBg {
         enabled: !mist.reducedMotion
         ColorAnimation { duration: 300 }
@@ -230,6 +236,69 @@ ApplicationWindow {
             }
         }
         onClicked: app.section = navIndex
+    }
+
+    component CompactSpinBox: SpinBox {
+        id: spin
+        editable: true
+        stepSize: 5
+        implicitWidth: 112
+        implicitHeight: 34
+        font.pixelSize: 13
+        font.weight: Font.DemiBold
+
+        background: Rectangle {
+            radius: 7
+            color: app.subtleBg
+            opacity: spin.enabled ? 0.82 : 0.42
+            border.width: 1
+            border.color: app.borderColor
+        }
+        contentItem: TextInput {
+            text: spin.displayText
+            color: app.textPrimary
+            selectionColor: app.accent
+            selectedTextColor: "#ffffff"
+            font: spin.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            readOnly: !spin.editable
+            validator: IntValidator { bottom: spin.from; top: spin.to }
+            inputMethodHints: Qt.ImhDigitsOnly
+            selectByMouse: true
+        }
+        up.indicator: Rectangle {
+            x: spin.mirrored ? 0 : parent.width - width
+            y: 0
+            width: 28
+            height: parent.height
+            radius: 7
+            color: app.danger
+            opacity: spin.enabled ? (spin.up.pressed ? 0.28 : 0.14) : 0.06
+            Text {
+                anchors.centerIn: parent
+                text: "+"
+                color: app.danger
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+            }
+        }
+        down.indicator: Rectangle {
+            x: spin.mirrored ? parent.width - width : 0
+            y: 0
+            width: 28
+            height: parent.height
+            radius: 7
+            color: app.danger
+            opacity: spin.enabled ? (spin.down.pressed ? 0.28 : 0.14) : 0.06
+            Text {
+                anchors.centerIn: parent
+                text: "-"
+                color: app.danger
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+            }
+        }
     }
 
     component MistField: TextField {
@@ -528,15 +597,15 @@ ApplicationWindow {
                         Flickable {
                             anchors.fill: parent
                             contentWidth: width
-                            contentHeight: relayContent.height + 72
+                            contentHeight: relayContent.height + (mistMobile ? 120 : 72)
                             clip: true
                             boundsBehavior: Flickable.StopAtBounds
 
                             Column {
                                 id: relayContent
-                                x: 46
+                                x: mistMobile ? 28 : 46
                                 y: 40
-                                width: parent.width - 92
+                                width: parent.width - x * 2
                                 spacing: 0
 
                                 Text {
@@ -547,20 +616,24 @@ ApplicationWindow {
                                 }
                                 Item {
                                     width: parent.width
-                                    height: 128
+                                    height: mistMobile ? 150 : 128
                                     Text {
                                         id: liveIdText
                                         y: 12
+                                        width: mistMobile ? parent.width : Math.max(160, liveIdActions.x - 12)
                                         text: mist.liveId.length ? mist.liveId : "MIST-••••-••• •••"
                                         color: app.textPrimary
-                                        font.pixelSize: Math.min(32, Math.max(22, relayContent.width / 25))
+                                        font.pixelSize: mistMobile ? Math.min(27, Math.max(22, relayContent.width / 14)) : Math.min(32, Math.max(22, relayContent.width / 25))
                                         font.weight: Font.DemiBold
                                         font.letterSpacing: 0
+                                        elide: Text.ElideMiddle
+                                        maximumLineCount: 1
                                     }
                                     Row {
+                                        id: liveIdActions
                                         anchors.right: parent.right
                                         anchors.top: parent.top
-                                        anchors.topMargin: 8
+                                        anchors.topMargin: mistMobile ? 58 : 8
                                         spacing: 8
                                         IconButton {
                                             source: Qt.resolvedUrl("../icons/copy.svg")
@@ -596,7 +669,7 @@ ApplicationWindow {
                                     Text {
                                         anchors.right: parent.right
                                         anchors.bottom: parent.bottom
-                                        anchors.bottomMargin: 12
+                                        anchors.bottomMargin: mistMobile ? 16 : 12
                                         text: mist.chinese
                                             ? mist.identitySeconds + " 秒后轮换"
                                             : "Rotates in " + mist.identitySeconds + "s"
@@ -632,7 +705,7 @@ ApplicationWindow {
 									visible: !mistLite
                                     spacing: 8
                                     Rectangle {
-                                        width: 126
+                                        width: mistMobile ? (relayContent.width - 8) / 2 : 126
                                         height: 34
                                         radius: 6
                                         color: strictMode.checked ? app.subtleBg : "transparent"
@@ -646,7 +719,7 @@ ApplicationWindow {
                                         MouseArea { id: strictMode; anchors.fill: parent; property bool checked: !keyMode.checked; onClicked: keyMode.checked = false }
                                     }
                                     Rectangle {
-                                        width: 146
+                                        width: mistMobile ? (relayContent.width - 8) / 2 : 146
                                         height: 34
                                         radius: 6
                                         color: keyMode.checked ? app.subtleBg : "transparent"
@@ -662,7 +735,7 @@ ApplicationWindow {
                                 }
                                 Item { visible: !mistLite; width: 1; height: 12 }
                                 RowLayout {
-									visible: !mistLite
+									visible: !mistLite && !mistMobile
                                     width: parent.width
                                     spacing: 10
                                     MistField {
@@ -683,6 +756,32 @@ ApplicationWindow {
 												mist.redeemKey(targetField.text, false, 120000, 1)
                                             else
 												mist.connectTarget(targetField.text, false, 120000, 1)
+                                        }
+                                    }
+                                }
+                                ColumnLayout {
+									visible: !mistLite && mistMobile
+                                    width: parent.width
+                                    spacing: 10
+                                    MistField {
+                                        id: targetFieldMobile
+                                        Layout.fillWidth: true
+                                        placeholderText: keyMode.checked
+                                            ? (mist.chinese ? "粘贴一次性密钥" : "Paste one-time key")
+                                            : (mist.chinese ? "输入 MIST Live ID" : "Enter MIST Live ID")
+                                        onAccepted: connectButtonMobile.clicked()
+                                    }
+                                    MistButton {
+                                        id: connectButtonMobile
+                                        Layout.fillWidth: true
+                                        primary: true
+                                        text: mist.chinese ? "连接" : "Connect"
+                                        enabled: targetFieldMobile.text.trim().length > 0 && !mist.busy
+                                        onClicked: {
+                                            if (keyMode.checked)
+												mist.redeemKey(targetFieldMobile.text, false, 120000, 1)
+                                            else
+												mist.connectTarget(targetFieldMobile.text, false, 120000, 1)
                                         }
                                     }
                                 }
@@ -1034,7 +1133,7 @@ ApplicationWindow {
                                             : (mist.chinese ? "尚未连接" : "Not connected")
                                         onAccepted: {
                                             if (text.trim().length) {
-                                                mist.sendMessage(text, app.burnMode, burnSeconds.value)
+                                                mist.sendMessage(text, app.burnMode, app.burnDurationSeconds())
                                                 text = ""
                                             }
                                         }
@@ -1044,7 +1143,7 @@ ApplicationWindow {
                                         tip: mist.chinese ? "发送" : "Send"
                                         enabled: mist.connected && messageField.text.trim().length > 0
                                         onClicked: {
-                                            mist.sendMessage(messageField.text, app.burnMode, burnSeconds.value)
+                                            mist.sendMessage(messageField.text, app.burnMode, app.burnDurationSeconds())
                                             messageField.text = ""
                                         }
                                     }
@@ -1054,7 +1153,7 @@ ApplicationWindow {
 									parent: composer
 									x: 58
 									y: -68
-									width: 250
+									width: 270
 									height: 58
 									padding: 10
 									closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
@@ -1067,7 +1166,7 @@ ApplicationWindow {
 									contentItem: RowLayout {
 										spacing: 8
 										Text { text: mist.chinese ? "阅读后" : "After read"; color: app.danger; font.pixelSize: 12 }
-										SpinBox { id: burnSeconds; from: 5; to: 300; value: 30; editable: true; Layout.preferredWidth: 86 }
+										CompactSpinBox { id: burnSeconds; from: 5; to: 300; value: 30; Layout.preferredWidth: 112 }
 										Text { text: mist.chinese ? "秒" : "sec"; color: app.textSecondary; font.pixelSize: 12 }
 									}
 								}
@@ -1996,9 +2095,9 @@ ApplicationWindow {
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 24
-        width: Math.min(420, toastText.implicitWidth + 44)
-        height: 44
+        anchors.bottomMargin: mistMobile ? 88 : 24
+        width: Math.min(parent.width - (mistMobile ? 56 : 48), 420, toastText.implicitWidth + 44)
+        height: Math.max(44, toastText.implicitHeight + 22)
         radius: 7
         color: mist.darkMode ? "#ffffff" : "#171c20"
         visible: mist.toast.length > 0
@@ -2007,9 +2106,13 @@ ApplicationWindow {
         Text {
             id: toastText
             anchors.centerIn: parent
+            width: parent.width - 28
             text: mist.toast
             color: mist.darkMode ? "#171c20" : "#ffffff"
             font.pixelSize: 13
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
             elide: Text.ElideRight
         }
         Behavior on opacity {

@@ -65,6 +65,7 @@ public:
 	bool confirm_totp_binding(const std::string& code);
 	void reset_totp_binding();
 	void emergency_stop();
+	bool install_update(const Json& policy, std::string& error);
 
 	ClientIdentity identity() const;
 	std::vector<ClientSession> sessions() const;
@@ -78,7 +79,7 @@ private:
 		const Json& peer_public_key, std::int64_t expires_at, int max_messages, bool keep_alive);
 	void emit_event(const Json& event) const;
 	void emit_error(const std::string& error) const;
-	void emit_update_required();
+	void emit_update_required(const Json& policy);
 
 	mutable std::mutex mutex_;
 	std::string server_;

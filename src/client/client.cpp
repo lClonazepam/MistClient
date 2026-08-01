@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -19,6 +20,8 @@
 #include <wincrypt.h>
 #else
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #endif
 
 #ifdef __ANDROID__
@@ -34,8 +37,11 @@ namespace mist {
 namespace {
 
 #ifndef MIST_CLIENT_VERSION
-#define MIST_CLIENT_VERSION "0.6.1"
+#define MIST_CLIENT_VERSION "0.6.3"
 #endif
+
+constexpr const char* kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
+constexpr std::size_t kMaxUpdateBytes = 512ULL * 1024ULL * 1024ULL;
 
 struct ProxyConfig {
 	std::string host;
@@ -205,6 +211,68 @@ std::int64_t systemtimems() {
 std::int64_t systemtimeseconds() {
 	return std::chrono::duration_cast<std::chrono::seconds>(
 		std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+bool trusted_update_url(const std::string& value, std::pair<std::string, std::string>& endpoint) {
+	try {
+		endpoint = split_server_url(value);
+	}
+	catch (...) {
+		return false;
+	}
+	const std::string origin = endpoint.first;
+	const auto scheme_end = origin.find("://");
+	if (scheme_end == std::string::npos || lowercase(origin.substr(0, scheme_end)) != "https") return false;
+	std::string authority = lowercase(origin.substr(scheme_end + 3));
+	const auto at = authority.rfind('@');
+	if (at != std::string::npos) authority.erase(0, at + 1);
+	if (authority == "pct.monster" || authority == "www.pct.monster" ||
+		authority == "pct.monster:443" || authority == "www.pct.monster:443") {
+		const std::string& path = endpoint.second;
+		return path.rfind("/mist-api/updates/", 0) == 0 || path.rfind("/release/mist/", 0) == 0;
+	}
+	return false;
+}
+
+std::string update_manifest(const Json& policy) {
+	return "MIST-UPDATE-V1\n" + policy.value("latest_version", "") + "\n" +
+		policy.value("client_platform", client_platform()) + "\n" +
+		policy.value("client_flavor", client_flavor()) + "\n" +
+		policy.value("update_url", "") + "\n" + lowercase(policy.value("update_sha256", ""));
+}
+
+std::vector<int> update_version_parts(const std::string& value) {
+	std::vector<int> parts;
+	std::size_t start = 0;
+	while (start <= value.size() && parts.size() < 4) {
+		const auto end = value.find('.', start);
+		const std::string part = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+		try { parts.push_back(std::stoi(part)); }
+		catch (...) { parts.push_back(0); }
+		if (end == std::string::npos) break;
+		start = end + 1;
+	}
+	while (parts.size() < 3) parts.push_back(0);
+	return parts;
+}
+
+bool update_version_less(const std::string& left, const std::string& right) {
+	return update_version_parts(left) < update_version_parts(right);
+}
+
+std::filesystem::path update_suffix_path(const std::string& version) {
+	std::string safe = version;
+	for (char& ch : safe) {
+		if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '.' && ch != '-' && ch != '_') ch = '_';
+	}
+#if defined(_WIN32)
+	const char* suffix = ".exe";
+#elif defined(__ANDROID__)
+	const char* suffix = ".apk";
+#else
+	const char* suffix = ".deb";
+#endif
+	return std::filesystem::temp_directory_path() / ("MIST-Update-" + safe + suffix);
 }
 
 void log_android_request_failure(const std::string& path, httplib::Error error) {
@@ -418,8 +486,46 @@ Client::~Client() {
 void Client::start() {
 	if (running_) return;
 	stopped_ = false;
+	try {
+		const Json policy = post_json("/version/check", Json{
+			{"client_version", MIST_CLIENT_VERSION},
+			{"client_platform", client_platform()},
+			{"client_flavor", client_flavor()}
+		});
+		if (policy.value("update_required", false)) {
+			if (!update_notified_.exchange(true)) emit_update_required(policy);
+			return;
+		}
+	}
+	catch (const std::exception& error) {
+		emit_error(error.what());
+	}
 	running_ = true;
-	if (totp_binding_.confirmed) refresh_identity(true);
+	if (totp_binding_.confirmed) {
+		try {
+			refresh_identity(true);
+		}
+		catch (const std::exception& error) {
+			if (std::string(error.what()) == "client_update_required") {
+				running_ = false;
+				stopped_ = true;
+				if (!update_notified_.exchange(true)) {
+					try {
+						emit_update_required(post_json("/version/check", Json{
+							{"client_version", MIST_CLIENT_VERSION},
+							{"client_platform", client_platform()},
+							{"client_flavor", client_flavor()}
+						}));
+					}
+					catch (const std::exception& update_error) {
+						emit_error(update_error.what());
+					}
+				}
+				return;
+			}
+			emit_error(error.what());
+		}
+	}
 	poller_ = std::thread(&Client::poll_loop, this);
 }
 
@@ -512,19 +618,87 @@ void Client::rotate_identity() {
 	refresh_identity(true);
 }
 
-void Client::emit_update_required() {
-	try {
-		auto policy = post_json("/version/check", Json{
-			{"client_version", MIST_CLIENT_VERSION},
-			{"client_platform", client_platform()},
-			{"client_flavor", client_flavor()}
-		});
-		policy["type"] = "update_required";
-		emit_event(policy);
+void Client::emit_update_required(const Json& source_policy) {
+	Json policy = source_policy;
+	policy["type"] = "update_required";
+	emit_event(policy);
+}
+
+bool Client::install_update(const Json& policy, std::string& error) {
+	const std::string url = policy.value("update_url", "");
+	const std::string sha256 = lowercase(policy.value("update_sha256", ""));
+	const std::string signature = policy.value("update_signature", "");
+	if (!update_version_less(policy.value("current_version", MIST_CLIENT_VERSION),
+		policy.value("minimum_version", MIST_CLIENT_VERSION))) {
+		error = "update_not_required";
+		return false;
 	}
-	catch (const std::exception& error) {
-		emit_error(error.what());
+	if (!std::regex_match(sha256, std::regex("[0-9a-f]{64}"))) {
+		error = "update_hash_invalid";
+		return false;
 	}
+	std::pair<std::string, std::string> endpoint;
+	if (!trusted_update_url(url, endpoint) ||
+		!verify_ed25519(kUpdatePublicKey, update_manifest(policy), signature)) {
+		error = "update_signature_invalid";
+		return false;
+	}
+	httplib::Client http(endpoint.first);
+	http.set_connection_timeout(10, 0);
+	http.set_read_timeout(120, 0);
+	http.set_write_timeout(30, 0);
+	configure_http_client(http, endpoint.first);
+	const auto response = http.Get(endpoint.second);
+	if (!response) {
+		error = "update_download_failed:" + httplib::to_string(response.error());
+		return false;
+	}
+	if (response->status < 200 || response->status >= 300 || response->body.empty()) {
+		error = "update_download_http_" + std::to_string(response->status);
+		return false;
+	}
+	if (response->body.size() > kMaxUpdateBytes ||
+		lowercase(sha256hex(response->body)) != sha256) {
+		error = "update_hash_mismatch";
+		return false;
+	}
+	const auto path = update_suffix_path(policy.value("latest_version", MIST_CLIENT_VERSION));
+	{
+		std::ofstream output(path, std::ios::binary | std::ios::trunc);
+		if (!output) {
+			error = "update_write_failed";
+			return false;
+		}
+		output.write(response->body.data(), static_cast<std::streamsize>(response->body.size()));
+		if (!output.good()) {
+			error = "update_write_failed";
+			return false;
+		}
+	}
+#if defined(_WIN32)
+	const auto result = reinterpret_cast<std::intptr_t>(ShellExecuteW(nullptr, L"open",
+		path.wstring().c_str(), L"/SILENT /CLOSEAPPLICATIONS", nullptr, SW_SHOWNORMAL));
+	if (result <= 32) {
+		error = "update_launch_failed";
+		return false;
+	}
+	return true;
+#elif defined(__ANDROID__)
+	error = "android_update_requires_qt";
+	return false;
+#else
+	const pid_t child = fork();
+	if (child < 0) {
+		error = "update_launch_failed";
+		return false;
+	}
+	if (child == 0) {
+		execlp("pkexec", "pkexec", "dpkg", "--install", path.c_str(), static_cast<char*>(nullptr));
+		execlp("xdg-open", "xdg-open", path.c_str(), static_cast<char*>(nullptr));
+		_exit(127);
+	}
+	return true;
+#endif
 }
 
 Json Client::generate_key() {
@@ -917,7 +1091,21 @@ void Client::poll_loop() {
 		}
 		catch (const std::exception& error) {
 			if (running_ && std::string(error.what()) == "client_update_required") {
-				if (!update_notified_.exchange(true)) emit_update_required();
+				running_ = false;
+				stopped_ = true;
+				if (!update_notified_.exchange(true)) {
+					try {
+						emit_update_required(post_json("/version/check", Json{
+							{"client_version", MIST_CLIENT_VERSION},
+							{"client_platform", client_platform()},
+							{"client_flavor", client_flavor()}
+						}));
+					}
+					catch (const std::exception& update_error) {
+						emit_error(update_error.what());
+					}
+				}
+				break;
 			}
 			else if (running_) emit_error(error.what());
 		}

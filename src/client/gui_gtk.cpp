@@ -83,7 +83,18 @@ gboolean on_idle_event(gpointer data) {
 	std::unique_ptr<mist::Json> event(static_cast<mist::Json*>(data));
 	const std::string type = event->value("type", "");
 	const std::string session = event->value("session_id", "");
-	if (type == "identity_updated") {
+	if (type == "update_required") {
+		append_log("Required update detected. Verifying and installing...");
+		std::string error;
+		if (app.client && app.client->install_update(*event, error)) {
+			append_log("Update launched. Closing MIST.");
+			gtk_main_quit();
+		}
+		else {
+			append_log("Automatic update failed: " + error);
+		}
+	}
+	else if (type == "identity_updated") {
 		set_entry(app.temp_id, event->value("temp_id", ""));
 	}
 	else if (type == "session_offer") {

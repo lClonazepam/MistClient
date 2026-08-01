@@ -73,11 +73,45 @@ QString updateManifest(const QString& version, const QString& url, const QString
 		.arg(version, updatePlatform(), updateFlavor(), url, sha256.toLower());
 }
 
+#ifdef Q_OS_ANDROID
+bool launchAndroidInstaller(const QString& path) {
+	const QJniObject context = QNativeInterface::QAndroidApplication::context();
+	if (!context.isValid()) return false;
+	const QJniObject javaFile("java/io/File", "(Ljava/lang/String;)V",
+		QJniObject::fromString(path).object<jstring>());
+	const QJniObject packageName = context.callObjectMethod(
+		"getPackageName", "()Ljava/lang/String;");
+	const QJniObject authority = QJniObject::fromString(packageName.toString() + QStringLiteral(".qtprovider"));
+	const QJniObject uri = QJniObject::callStaticObjectMethod(
+		"androidx/core/content/FileProvider",
+		"getUriForFile",
+		"(Landroid/content/Context;Ljava/lang/String;Ljava/io/File;)Landroid/net/Uri;",
+		context.object<jobject>(), authority.object<jstring>(), javaFile.object<jobject>());
+	if (!uri.isValid()) return false;
+
+	const QJniObject action = QJniObject::fromString(QStringLiteral("android.intent.action.VIEW"));
+	const QJniObject intent("android/content/Intent",
+		"(Ljava/lang/String;Landroid/net/Uri;)V",
+		action.object<jstring>(), uri.object<jobject>());
+	const QJniObject mime = QJniObject::fromString(
+		QStringLiteral("application/vnd.android.package-archive"));
+	intent.callObjectMethod("setDataAndType",
+		"(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+		uri.object<jobject>(), mime.object<jstring>());
+	intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;",
+		static_cast<jint>(0x10000000 | 0x00000001));
+	context.callMethod<void>("startActivity",
+		"(Landroid/content/Intent;)V", intent.object<jobject>());
+	return true;
+}
+#endif
+
 bool trustedUpdateUrl(const QUrl& url) {
 	return url.isValid() && url.scheme() == QStringLiteral("https") &&
 		(url.host() == QStringLiteral("pct.monster") || url.host() == QStringLiteral("www.pct.monster")) &&
 		(url.port(-1) == -1 || url.port() == 443) && url.userInfo().isEmpty() &&
-		url.fragment().isEmpty() && url.path().startsWith(QStringLiteral("/mist-api/updates/"));
+		url.fragment().isEmpty() && (url.path().startsWith(QStringLiteral("/mist-api/updates/")) ||
+			url.path().startsWith(QStringLiteral("/release/mist/")));
 }
 
 bool proxyTypeIsActive(QNetworkProxy::ProxyType type) {
@@ -349,7 +383,7 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 			if (session.isEmpty() || message.isEmpty()) return;
 			runClient([session, message](mist::Client& client) {
 				client.acknowledge_message(session.toStdString(), message.toStdString());
-			});
+			}, false);
 		});
 	toast_timer_.setSingleShot(true);
 	connect(&toast_timer_, &QTimer::timeout, this, [this] {
@@ -368,11 +402,11 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 				const auto copy = event;
 				postToGui(guard, [copy](MistViewModel& view) { view.handleEvent(copy); });
 			},
-			[guard](const std::string& error) {
-				const QString message = QString::fromStdString(error);
-				postToGui(guard, [message](MistViewModel& view) {
-					view.setStatus(view.chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
-					view.showToast(friendlyError(message, view.chinese_));
+			[guard](const std::string&) {
+				postToGui(guard, [](MistViewModel& view) {
+					if (!view.online() && !view.networkPrivacyConfirmationRequired()) {
+						view.setStatus(view.chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
+					}
 				});
 			});
 		bound_ = client_->totp_binding().confirmed;
@@ -433,14 +467,14 @@ void MistViewModel::copyText(const QString& value) {
 }
 
 void MistViewModel::rotateIdentity() {
-	runClient([](mist::Client& client) { client.rotate_identity(); });
+	runClient([](mist::Client& client) { client.rotate_identity(); }, false);
 }
 
 void MistViewModel::setReceivePolicy(bool keep, int ttlMs, int maxMessages) {
 	if (!client_) return;
 	runClient([keep, ttlMs, maxMessages](mist::Client& client) {
 		client.publish_receive_policy(keep, ttlMs, maxMessages);
-	});
+	}, false);
 }
 
 void MistViewModel::generateKey(bool keep, int ttlMs, int maxMessages) {
@@ -616,8 +650,17 @@ void MistViewModel::installUpdate() {
 		if (QProcess::startDetached(path, {QStringLiteral("/SILENT"), QStringLiteral("/CLOSEAPPLICATIONS")})) {
 			QCoreApplication::quit();
 		}
+#elif defined(Q_OS_ANDROID)
+		if (launchAndroidInstaller(path) ||
+			QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+			QCoreApplication::quit();
+		}
 #else
-		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+		if (QProcess::startDetached(QStringLiteral("pkexec"),
+			{QStringLiteral("dpkg"), QStringLiteral("--install"), path}) ||
+			QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+			QCoreApplication::quit();
+		}
 #endif
 	});
 }
@@ -639,7 +682,7 @@ void MistViewModel::declineIncoming() {
 	const QString session = incoming_session_;
 	if (!session.isEmpty()) runClient([session](mist::Client& client) {
 		client.answer_session(session.toStdString(), false);
-	});
+	}, false);
 	incoming_session_.clear();
 	incoming_peer_.clear();
 	emit incomingChanged();
@@ -935,7 +978,7 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 			}
 			const std::string session = event.value("session_id", "");
 			const std::string message = event.value("message_id", "");
-			runClient([session, message](mist::Client& client) { client.acknowledge_message(session, message); });
+			runClient([session, message](mist::Client& client) { client.acknowledge_message(session, message); }, false);
 			return;
 		}
 		const bool burn = payload.value("burn_after_read", false);
@@ -947,7 +990,7 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 		emit messagePulse(false);
 		if (!burn) runClient([session, message](mist::Client& client) {
 			client.acknowledge_message(session.toStdString(), message.toStdString());
-		});
+		}, false);
 	}
 	else if (type == "message_read") {
 		messages_.markLastOutgoingRead();
@@ -995,6 +1038,7 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 		emit identityChanged();
 		emit onlineChanged();
 		emit connectedChanged();
+		QTimer::singleShot(0, this, &MistViewModel::installUpdate);
 	}
 }
 
@@ -1056,7 +1100,8 @@ void MistViewModel::startClientIfAllowed() {
 	const auto client = client_;
 	futures_.addFuture(QtConcurrent::run([client] { client->start(); }));
 	refreshIdentity();
-	setStatus(bound_ ? QStringLiteral("Connecting") : QStringLiteral("Authenticator required"));
+	setStatus(bound_ ? (chinese_ ? QStringLiteral("正在连接") : QStringLiteral("Connecting"))
+		: (chinese_ ? QStringLiteral("需要绑定验证器") : QStringLiteral("Authenticator required")));
 }
 
 void MistViewModel::updateCaptureProtection() {
@@ -1107,12 +1152,12 @@ void MistViewModel::showToast(QString value) {
 	toast_timer_.start(3200);
 }
 
-void MistViewModel::runClient(std::function<void(mist::Client&)> task) {
+void MistViewModel::runClient(std::function<void(mist::Client&)> task, bool toast_errors) {
 	if (!client_) return;
 	setBusy(true);
 	const auto client = client_;
 	QPointer<MistViewModel> guard(this);
-	futures_.addFuture(QtConcurrent::run([client, guard, task = std::move(task)] {
+	futures_.addFuture(QtConcurrent::run([client, guard, toast_errors, task = std::move(task)] {
 		QString error;
 		try {
 			task(*client);
@@ -1120,12 +1165,15 @@ void MistViewModel::runClient(std::function<void(mist::Client&)> task) {
 		catch (const std::exception& exception) {
 			error = QString::fromUtf8(exception.what());
 		}
-		postToGui(guard, [error](MistViewModel& view) {
+		postToGui(guard, [error, toast_errors](MistViewModel& view) {
 			view.setBusy(false);
 			if (error.isEmpty()) return;
 			if (error.startsWith(QStringLiteral("request_failed:"))) {
 				// TODO: Add a persistent offline banner/manual retry when the short toast is still too quiet for real users.
-				view.setStatus(view.chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
+				if (!view.online()) {
+					view.setStatus(view.chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
+				}
+				if (!toast_errors) return;
 			}
 			view.showToast(friendlyError(error, view.chinese_));
 		});

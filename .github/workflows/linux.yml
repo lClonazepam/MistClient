@@ -30,15 +30,15 @@ jobs:
       - name: Build DEB
         env:
           CMAKE_PREFIX_PATH: ${{ runner.temp }}/Qt/6.10.2/gcc_64
-        run: bash packaging/linux/build-deb.sh 0.6.2 "$RUNNER_TEMP/release"
+        run: bash packaging/linux/build-deb.sh 0.6.3 "$RUNNER_TEMP/release"
 
       - name: Verify packaged runtimes
         run: |
-          dpkg-deb -c "$RUNNER_TEMP/release/mist-desktop_0.6.2_amd64.deb" | grep -q './usr/share/doc/mist-desktop/LICENSE'
+          dpkg-deb -c "$RUNNER_TEMP/release/mist-desktop_0.6.3_amd64.deb" | grep -q './usr/share/doc/mist-desktop/LICENSE'
           docker run --rm -v "$RUNNER_TEMP/release:/release:ro" ubuntu:24.04 bash -c '
             set -e
             apt-get update >/dev/null
-            DEBIAN_FRONTEND=noninteractive apt-get install -y /release/mist-desktop_0.6.2_amd64.deb >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y /release/mist-desktop_0.6.3_amd64.deb >/dev/null
             test -s /usr/share/icons/hicolor/256x256/apps/mist.png
             for app in mist-desktop mist-lite; do
               set +e
@@ -51,7 +51,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MIST-Linux-0.6.2
+          name: MIST-Linux-0.6.3
           path: |
             ${{ runner.temp }}/release/*.deb
             ${{ runner.temp }}/release/*.sha256

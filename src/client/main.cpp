@@ -3,6 +3,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <cstdlib>
 
 namespace {
 
@@ -36,7 +37,15 @@ void printhelp() {
 void printevent(mist::Client& client, const mist::Json& event) {
 	const std::string type = event.value("type", "");
 	std::cout << '\n';
-	if (type == "identity_updated") {
+	if (type == "update_required") {
+		std::string error;
+		if (client.install_update(event, error)) {
+			std::cout << "Required update downloaded and launched. Exiting.\n";
+			std::exit(0);
+		}
+		std::cout << "Required update failed: " << error << '\n';
+	}
+	else if (type == "identity_updated") {
 		std::cout << "Live ID updated: " << event.value("temp_id", "") << '\n';
 	}
 	else if (type == "totp_confirmed") {
@@ -91,7 +100,9 @@ int main(int argc, char** argv) {
 		}
 
 		mist::Client* active_client = nullptr;
+		bool update_blocked = false;
 		mist::Client client(server, [&](const mist::Json& event) {
+			if (event.value("type", "") == "update_required") update_blocked = true;
 			if (active_client) printevent(*active_client, event);
 		}, [](const std::string& error) {
 			std::cout << "\nPoll failed: " << error << '\n';
@@ -99,6 +110,7 @@ int main(int argc, char** argv) {
 		});
 		active_client = &client;
 		client.start();
+		if (update_blocked) return 2;
 		std::cout << "Mist C++ client connected to " << server << '\n';
 		if (!client.totp_binding().confirmed) {
 			std::cout << "Authenticator binding required. Use 2fa, scan or enter the key, then verify the current code.\n";

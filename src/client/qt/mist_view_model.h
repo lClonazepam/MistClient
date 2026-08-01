@@ -197,7 +197,7 @@ private:
 	void setBusy(bool value);
 	void setStatus(QString value);
 	void showToast(QString value);
-	void runClient(std::function<void(mist::Client&)> task);
+	void runClient(std::function<void(mist::Client&)> task, bool toast_errors = true);
 	void updateCaptureProtection();
 	void applyCaptureProtection();
 	void updateNetworkPrivacyState();
@@ -208,8 +208,8 @@ private:
 	MessageListModel messages_;
 	QTimer tick_timer_;
 	QTimer toast_timer_;
-	bool dark_mode_ = false;
-	bool chinese_ = false;
+	bool dark_mode_ = true;
+	bool chinese_ = true;
 	bool reduced_motion_ = false;
 	bool bound_ = false;
 	bool keep_chat_ = false;

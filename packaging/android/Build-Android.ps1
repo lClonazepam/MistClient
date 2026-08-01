@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory = $true)][string]$AndroidNdkRoot,
     [Parameter(Mandatory = $true)][string]$OpenSslRoot,
     [string]$OutputDir = "E:\Mistrelease",
-    [string]$Version = "0.6.2",
+    [string]$Version = "0.6.3",
     [switch]$Lite,
     [switch]$KeepWorkFiles
 )

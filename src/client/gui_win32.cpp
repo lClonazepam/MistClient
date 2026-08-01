@@ -444,7 +444,18 @@ void run_command(int id) {
 void handle_event(const mist::Json& event) {
 	const std::string type = event.value("type", "");
 	const std::string session = event.value("session_id", "");
-	if (type == "identity_updated") {
+	if (type == "update_required") {
+		append_log(tr(L"Required update detected. Verifying and installing...", L"检测到必须更新，正在校验并安装……"));
+		std::string error;
+		if (app.client && app.client->install_update(event, error)) {
+			append_log(tr(L"Update launched. Closing MIST.", L"更新程序已启动，正在关闭 MIST。"));
+			PostMessageW(app.window, WM_CLOSE, 0, 0);
+		}
+		else {
+			append_log(std::wstring(tr(L"Automatic update failed: ", L"自动更新失败：")) + widen(error));
+		}
+	}
+	else if (type == "identity_updated") {
 		set_text(app.temp_id, event.value("temp_id", ""));
 	}
 	else if (type == "totp_binding_required") {
