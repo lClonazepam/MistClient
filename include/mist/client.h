@@ -15,6 +15,12 @@
 
 namespace mist {
 
+enum class ConnectionRouteMode {
+	P2P,
+	Relay,
+	Tor
+};
+
 struct ClientSession {
 	std::string id;
 	std::string peer_temp_id;
@@ -60,6 +66,8 @@ public:
 	void acknowledge_message(const std::string& session_id, const std::string& message_id);
 	Json close_session(const std::string& session_id, const std::string& reason = "closed");
 	void clear_local_session(const std::string& session_id = {});
+	void set_route_mode(ConnectionRouteMode mode);
+	ConnectionRouteMode route_mode() const;
 	TotpBinding totp_binding() const;
 	std::string totp_setup_uri() const;
 	bool confirm_totp_binding(const std::string& code);
@@ -97,6 +105,7 @@ private:
 	std::map<std::string, Json> pending_offers_;
 	std::map<std::string, ClientSession> sessions_;
 	std::map<std::string, std::vector<std::string>> session_transfers_;
+	ConnectionRouteMode route_mode_ = ConnectionRouteMode::P2P;
 	FileTransferManager file_transfers_;
 	EventHandler on_event_;
 	ErrorHandler on_error_;

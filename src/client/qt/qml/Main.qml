@@ -1208,7 +1208,7 @@ ApplicationWindow {
                                         { title: mist.chinese ? "身份轮换" : "Identity rotation", value: mist.identitySeconds + "s", tone: app.accent },
                                         { title: mist.chinese ? "身份状态" : "Identity status", value: mist.online ? (mist.chinese ? "在线" : "Online") : (mist.chinese ? "离线" : "Offline"), tone: mist.online ? app.success : app.warning },
                                         { title: mist.chinese ? "会话" : "Session", value: mist.connected ? (mist.keepChat ? "Keep chat" : "One-shot") : (mist.chinese ? "无" : "None"), tone: mist.connected ? app.success : app.textSecondary },
-                                        { title: mist.chinese ? "传输" : "Transport", value: "X25519 + AES-256-GCM", tone: app.accent }
+                                        { title: mist.chinese ? "路线" : "Route", value: mist.routeModeLabel, tone: mist.routeMode === 2 ? app.warning : app.accent }
                                     ]
                                     Rectangle {
                                         required property var modelData
@@ -1294,6 +1294,48 @@ ApplicationWindow {
                                     dark: mist.darkMode
                                     reducedMotion: mist.reducedMotion
                                     onToggled: function(value) { mist.reducedMotion = value }
+                                }
+                                Item { width: 1; height: 36 }
+                                Text {
+                                    text: mist.chinese ? "连接路线" : "Connection route"
+                                    color: app.textPrimary
+                                    font.pixelSize: 18
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width
+                                    topPadding: 8
+                                    bottomPadding: 14
+                                    text: mist.routeModeDescription
+                                    color: app.textSecondary
+                                    font.pixelSize: 13
+                                    wrapMode: Text.WordWrap
+                                }
+                                RowLayout {
+                                    width: parent.width
+                                    spacing: 8
+                                    MistButton {
+                                        Layout.fillWidth: true
+                                        text: mist.chinese ? "P2P连接" : "P2P"
+                                        primary: mist.routeMode === 0
+                                        onClicked: mist.routeMode = 0
+                                    }
+                                    MistButton {
+                                        Layout.fillWidth: true
+                                        text: mist.chinese ? "中继连接" : "Relay"
+                                        primary: mist.routeMode === 1
+                                        onClicked: mist.routeMode = 1
+                                    }
+                                    MistButton {
+                                        Layout.fillWidth: true
+                                        text: mist.chinese ? "经过Tor路由" : "Tor"
+                                        primary: mist.routeMode === 2
+                                        onClicked: mist.routeMode = 2
+                                    }
+                                }
+                                MistButton {
+                                    text: mist.chinese ? "学习不同模式的区别" : "Learn the differences"
+                                    onClicked: mist.openRouteModeGuide()
                                 }
                                 Item { width: 1; height: 36 }
                                 Text {

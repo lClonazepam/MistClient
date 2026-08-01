@@ -285,6 +285,12 @@ QString friendlyError(const QString& error, bool chinese) {
 	return error;
 }
 
+mist::ConnectionRouteMode coreRouteMode(int value) {
+	if (value == 1) return mist::ConnectionRouteMode::Relay;
+	if (value == 2) return mist::ConnectionRouteMode::Tor;
+	return mist::ConnectionRouteMode::P2P;
+}
+
 void postToGui(QPointer<MistViewModel> guard, std::function<void(MistViewModel&)> task) {
 	if (!guard) return;
 	// Users can close the window mid-request. QPointer keeps the callback from poking a deleted view, thank you Qt.
@@ -376,6 +382,8 @@ bool MessageListModel::hasProtectedContent() const {
 
 MistViewModel::MistViewModel(QString server, QObject* parent)
 	: QObject(parent), messages_(this) {
+	QSettings settings(QStringLiteral("PrologueStudio"), QStringLiteral("MIST"));
+	route_mode_ = std::clamp(settings.value(QStringLiteral("routeMode"), 0).toInt(), 0, 2);
 	connect(&messages_, &MessageListModel::protectedContentChanged,
 		this, &MistViewModel::updateCaptureProtection);
 	connect(&messages_, &MessageListModel::burnRevealed, this,
@@ -409,6 +417,7 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 					}
 				});
 			});
+		client_->set_route_mode(coreRouteMode(route_mode_));
 		bound_ = client_->totp_binding().confirmed;
 		emit boundChanged();
 		startClientIfAllowed();
@@ -446,12 +455,14 @@ void MistViewModel::setChinese(bool value) {
 	if (chinese_ == value) return;
 	chinese_ = value;
 	emit chineseChanged();
+	emit routeModeChanged();
 	updateNetworkPrivacyState();
 	if (networkPrivacyConfirmationRequired()) {
 		setStatus(chinese_ ? QStringLiteral("等待代理/VPN确认") : QStringLiteral("Proxy/VPN confirmation required"));
 		return;
 	}
-	setStatus(online() ? (chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online"))
+	setStatus(online() ? (routeModeLabel() + QStringLiteral(" · ") +
+		(chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online")))
 		: (chinese_ ? QStringLiteral("正在连接") : QStringLiteral("Connecting")));
 }
 
@@ -459,6 +470,42 @@ void MistViewModel::setReducedMotion(bool value) {
 	if (reduced_motion_ == value) return;
 	reduced_motion_ = value;
 	emit reducedMotionChanged();
+}
+
+QString MistViewModel::routeModeLabel() const {
+	if (route_mode_ == 1) return chinese_ ? QStringLiteral("中继连接") : QStringLiteral("Relay connection");
+	if (route_mode_ == 2) return chinese_ ? QStringLiteral("经过 Tor 路由") : QStringLiteral("Route through Tor");
+	return chinese_ ? QStringLiteral("P2P 连接") : QStringLiteral("P2P connection");
+}
+
+QString MistViewModel::routeModeDescription() const {
+	if (route_mode_ == 1) {
+		return chinese_
+			? QStringLiteral("禁用直接 P2P 文件端点，只通过 MIST 服务器转发端到端加密密文。")
+			: QStringLiteral("Direct P2P file endpoints are disabled; encrypted envelopes move through the MIST relay.");
+	}
+	if (route_mode_ == 2) {
+		return chinese_
+			? QStringLiteral("禁用直接 P2P 文件端点，并通过本机 Tor SOCKS5 端口访问 MIST API 与中继。")
+			: QStringLiteral("Direct P2P file endpoints are disabled, and MIST API plus relay traffic uses the local Tor SOCKS5 port.");
+	}
+	return chinese_
+		? QStringLiteral("优先尝试设备间 P2P 文件传输，打洞或直连失败后自动回退到服务器中继。")
+		: QStringLiteral("Try device-to-device P2P file transfer first, then fall back to the server relay if direct reachability fails.");
+}
+
+void MistViewModel::setRouteMode(int value) {
+	value = std::clamp(value, 0, 2);
+	if (route_mode_ == value) return;
+	const bool old_required = networkPrivacyConfirmationRequired();
+	route_mode_ = value;
+	QSettings settings(QStringLiteral("PrologueStudio"), QStringLiteral("MIST"));
+	settings.setValue(QStringLiteral("routeMode"), route_mode_);
+	if (client_) client_->set_route_mode(coreRouteMode(route_mode_));
+	emit routeModeChanged();
+	if (old_required != networkPrivacyConfirmationRequired()) emit networkPrivacyChanged();
+	showToast(routeModeLabel());
+	if (route_mode_ != 0) startClientIfAllowed();
 }
 
 void MistViewModel::copyText(const QString& value) {
@@ -594,6 +641,17 @@ void MistViewModel::installUpdate() {
 	QNetworkRequest request(url);
 	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	request.setRawHeader("Accept", "application/octet-stream");
+	if (route_mode_ == 2) {
+		QUrl torProxy(QString::fromUtf8(qgetenv("MIST_TOR_PROXY_URL")));
+		if (!torProxy.isValid() || torProxy.host().isEmpty() || torProxy.port() <= 0) {
+			torProxy = QUrl(QStringLiteral("socks5://127.0.0.1:9050"));
+		}
+		network_.setProxy(QNetworkProxy(QNetworkProxy::Socks5Proxy, torProxy.host(), torProxy.port(9050),
+			torProxy.userName(), torProxy.password()));
+	}
+	else {
+		network_.setProxy(QNetworkProxy::DefaultProxy);
+	}
 	auto* reply = network_.get(request);
 	auto redirects = std::make_shared<int>(0);
 	connect(reply, &QNetworkReply::redirected, this, [reply, redirects](const QUrl& target) {
@@ -925,11 +983,16 @@ void MistViewModel::openProxyGuide() {
 	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/proxy-guide")));
 }
 
+void MistViewModel::openRouteModeGuide() {
+	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/learn_proxy")));
+}
+
 void MistViewModel::handleEvent(const mist::Json& event) {
 	const std::string type = event.value("type", "");
 	if (type == "identity_updated") {
 		refreshIdentity();
-		setStatus(chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online"));
+		setStatus(routeModeLabel() + QStringLiteral(" · ") +
+			(chinese_ ? QStringLiteral("身份在线") : QStringLiteral("Identity online")));
 		emit connectionPulse();
 	}
 	else if (type == "totp_confirmed") {
@@ -1081,7 +1144,19 @@ void MistViewModel::updateNetworkPrivacyState() {
 	const QString old_status = network_privacy_status_;
 	const NetworkPrivacyProbe probe = detectNetworkPrivacy();
 	proxy_or_vpn_detected_ = probe.detected;
-	network_privacy_status_ = chinese_ ? probe.detail_zh : probe.detail_en;
+	if (route_mode_ == 2) {
+		network_privacy_status_ = chinese_
+			? QStringLiteral("已选择 Tor 路由；请确保 Tor 或 Orbot 正在本机 SOCKS5 端口运行。")
+			: QStringLiteral("Tor routing selected; make sure Tor or Orbot is running on the local SOCKS5 port.");
+	}
+	else if (route_mode_ == 1) {
+		network_privacy_status_ = chinese_
+			? QStringLiteral("已选择中继连接；P2P 文件直连端点不会被广播。")
+			: QStringLiteral("Relay connection selected; P2P file endpoints will not be advertised.");
+	}
+	else {
+		network_privacy_status_ = chinese_ ? probe.detail_zh : probe.detail_en;
+	}
 	if (probe.proxy_url.isEmpty()) qunsetenv("MIST_SYSTEM_PROXY_URL");
 	else qputenv("MIST_SYSTEM_PROXY_URL", probe.proxy_url.toUtf8());
 	if (old_detected != proxy_or_vpn_detected_ || old_required != networkPrivacyConfirmationRequired() ||
@@ -1100,7 +1175,7 @@ void MistViewModel::startClientIfAllowed() {
 	const auto client = client_;
 	futures_.addFuture(QtConcurrent::run([client] { client->start(); }));
 	refreshIdentity();
-	setStatus(bound_ ? (chinese_ ? QStringLiteral("正在连接") : QStringLiteral("Connecting"))
+	setStatus(bound_ ? (routeModeLabel() + QStringLiteral(" · ") + (chinese_ ? QStringLiteral("正在连接") : QStringLiteral("Connecting")))
 		: (chinese_ ? QStringLiteral("需要绑定验证器") : QStringLiteral("Authenticator required")));
 }
 

@@ -93,6 +93,9 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(bool proxyOrVpnDetected READ proxyOrVpnDetected NOTIFY networkPrivacyChanged)
 	Q_PROPERTY(bool networkPrivacyConfirmationRequired READ networkPrivacyConfirmationRequired NOTIFY networkPrivacyChanged)
 	Q_PROPERTY(QString networkPrivacyStatus READ networkPrivacyStatus NOTIFY networkPrivacyChanged)
+	Q_PROPERTY(int routeMode READ routeMode WRITE setRouteMode NOTIFY routeModeChanged)
+	Q_PROPERTY(QString routeModeLabel READ routeModeLabel NOTIFY routeModeChanged)
+	Q_PROPERTY(QString routeModeDescription READ routeModeDescription NOTIFY routeModeChanged)
 	Q_PROPERTY(bool updateRequired READ updateRequired NOTIFY updateChanged)
 	Q_PROPERTY(double updateProgress READ updateProgress NOTIFY updateChanged)
 	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
@@ -132,8 +135,11 @@ public:
 	double fileTransferProgress() const { return file_transfer_progress_; }
 	bool captureProtected() const { return capture_protected_; }
 	bool proxyOrVpnDetected() const { return proxy_or_vpn_detected_; }
-	bool networkPrivacyConfirmationRequired() const { return !proxy_or_vpn_detected_ && !unproxied_run_confirmed_; }
+	bool networkPrivacyConfirmationRequired() const { return route_mode_ == 0 && !proxy_or_vpn_detected_ && !unproxied_run_confirmed_; }
 	QString networkPrivacyStatus() const { return network_privacy_status_; }
+	int routeMode() const { return route_mode_; }
+	QString routeModeLabel() const;
+	QString routeModeDescription() const;
 	bool updateRequired() const { return update_required_; }
 	double updateProgress() const { return update_progress_; }
 	QString latestVersion() const { return latest_version_; }
@@ -143,6 +149,7 @@ public:
 	void setDarkMode(bool value);
 	void setChinese(bool value);
 	void setReducedMotion(bool value);
+	void setRouteMode(int value);
 
 	Q_INVOKABLE void copyText(const QString& value);
 	Q_INVOKABLE void rotateIdentity();
@@ -166,6 +173,7 @@ public:
 	Q_INVOKABLE void confirmUnproxiedRun();
 	Q_INVOKABLE void openSystemProxySettings();
 	Q_INVOKABLE void openProxyGuide();
+	Q_INVOKABLE void openRouteModeGuide();
 
 signals:
 	void darkModeChanged();
@@ -188,6 +196,7 @@ signals:
 	void fileTransferPulse();
 	void captureProtectedChanged();
 	void networkPrivacyChanged();
+	void routeModeChanged();
 	void updateChanged();
 
 private:
@@ -237,6 +246,7 @@ private:
 	bool capture_protected_ = false;
 	bool proxy_or_vpn_detected_ = false;
 	bool unproxied_run_confirmed_ = false;
+	int route_mode_ = 0;
 	bool client_started_ = false;
 	QString network_privacy_status_;
 	bool update_required_ = false;

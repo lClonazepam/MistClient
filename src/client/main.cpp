@@ -14,6 +14,7 @@ void printprompt() {
 void printhelp() {
 	std::cout
 		<< "Commands:\n"
+		<< "  route [p2p|relay|tor]\n"
 		<< "  id\n"
 		<< "  2fa\n"
 		<< "  verify <6-digit-code>\n"
@@ -32,6 +33,22 @@ void printhelp() {
 		<< "  sessions\n"
 		<< "  stop\n"
 		<< "  quit\n";
+}
+
+mist::ConnectionRouteMode parse_route_mode(const std::string& value) {
+	if (value == "p2p" || value == "direct") return mist::ConnectionRouteMode::P2P;
+	if (value == "relay" || value == "server") return mist::ConnectionRouteMode::Relay;
+	if (value == "tor" || value == "onion") return mist::ConnectionRouteMode::Tor;
+	throw std::runtime_error("route_must_be_p2p_relay_or_tor");
+}
+
+const char* route_mode_name(mist::ConnectionRouteMode mode) {
+	switch (mode) {
+	case mist::ConnectionRouteMode::P2P: return "p2p";
+	case mist::ConnectionRouteMode::Relay: return "relay";
+	case mist::ConnectionRouteMode::Tor: return "tor";
+	}
+	return "p2p";
 }
 
 void printevent(mist::Client& client, const mist::Json& event) {
@@ -95,8 +112,10 @@ void printevent(mist::Client& client, const mist::Json& event) {
 int main(int argc, char** argv) {
 	try {
 		std::string server = "http://127.0.0.1:18080";
+		mist::ConnectionRouteMode route_mode = mist::ConnectionRouteMode::P2P;
 		for (int i = 1; i < argc; ++i) {
 			if (std::string(argv[i]) == "--server" && i + 1 < argc) server = argv[++i];
+			else if (std::string(argv[i]) == "--route" && i + 1 < argc) route_mode = parse_route_mode(argv[++i]);
 		}
 
 		mist::Client* active_client = nullptr;
@@ -109,9 +128,11 @@ int main(int argc, char** argv) {
 			printprompt();
 		});
 		active_client = &client;
+		client.set_route_mode(route_mode);
 		client.start();
 		if (update_blocked) return 2;
 		std::cout << "Mist C++ client connected to " << server << '\n';
+		std::cout << "Route mode: " << route_mode_name(client.route_mode()) << '\n';
 		if (!client.totp_binding().confirmed) {
 			std::cout << "Authenticator binding required. Use 2fa, scan or enter the key, then verify the current code.\n";
 		}
@@ -128,6 +149,17 @@ int main(int argc, char** argv) {
 				input >> command;
 				if (command == "help") {
 					printhelp();
+				}
+				else if (command == "route") {
+					std::string value;
+					input >> value;
+					if (value.empty()) {
+						std::cout << "Route mode: " << route_mode_name(client.route_mode()) << '\n';
+					}
+					else {
+						client.set_route_mode(parse_route_mode(value));
+						std::cout << "Route mode: " << route_mode_name(client.route_mode()) << '\n';
+					}
 				}
 				else if (command == "id") {
 					const auto identity = client.identity();

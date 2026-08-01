@@ -6,14 +6,18 @@
 #include <chrono>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <regex>
 #include <optional>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
 #include <httplib.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -44,11 +48,28 @@ constexpr const char* kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYVi
 constexpr std::size_t kMaxUpdateBytes = 512ULL * 1024ULL * 1024ULL;
 
 struct ProxyConfig {
+	enum class Kind { Http, Socks5 };
+	Kind kind = Kind::Http;
 	std::string host;
 	int port = -1;
 	std::string username;
 	std::string password;
 };
+
+struct HttpEndpoint {
+	std::string scheme;
+	std::string host;
+	int port = 0;
+};
+
+struct HttpResponse {
+	int status = 0;
+	std::string body;
+};
+
+#ifdef __ANDROID__
+X509_STORE* create_android_ca_store();
+#endif
 
 std::pair<std::string, std::string> split_server_url(const std::string& value) {
 	const auto scheme = value.find("://");
@@ -84,16 +105,18 @@ std::string trim_copy(std::string value) {
 std::optional<ProxyConfig> parse_proxy_url(std::string value) {
 	value = trim_copy(std::move(value));
 	if (value.empty()) return std::nullopt;
+	std::string scheme;
 	const auto scheme_pos = value.find("://");
 	if (scheme_pos != std::string::npos) {
-		const std::string scheme = lowercase(value.substr(0, scheme_pos));
-		if (scheme != "http" && scheme != "https") return std::nullopt;
+		scheme = lowercase(value.substr(0, scheme_pos));
+		if (scheme != "http" && scheme != "https" && scheme != "socks5" && scheme != "socks5h") return std::nullopt;
 		value.erase(0, scheme_pos + 3);
 	}
 	const auto path_pos = value.find_first_of("/?#");
 	if (path_pos != std::string::npos) value.erase(path_pos);
 	const auto at_pos = value.rfind('@');
 	ProxyConfig proxy;
+	if (scheme == "socks5" || scheme == "socks5h") proxy.kind = ProxyConfig::Kind::Socks5;
 	if (at_pos != std::string::npos) {
 		const std::string auth = value.substr(0, at_pos);
 		value.erase(0, at_pos + 1);
@@ -123,6 +146,41 @@ std::optional<ProxyConfig> parse_proxy_url(std::string value) {
 		return std::nullopt;
 	}
 	return proxy;
+}
+
+std::optional<HttpEndpoint> parse_origin_endpoint(const std::string& origin) {
+	const auto scheme_end = origin.find("://");
+	if (scheme_end == std::string::npos) return std::nullopt;
+	HttpEndpoint endpoint;
+	endpoint.scheme = lowercase(origin.substr(0, scheme_end));
+	if (endpoint.scheme != "http" && endpoint.scheme != "https") return std::nullopt;
+	std::string authority = origin.substr(scheme_end + 3);
+	if (authority.empty() || authority.find_first_of("/?#") != std::string::npos) return std::nullopt;
+	const auto at = authority.rfind('@');
+	if (at != std::string::npos) authority.erase(0, at + 1);
+	if (authority.size() > 2 && authority.front() == '[') {
+		const auto end = authority.find(']');
+		if (end == std::string::npos) return std::nullopt;
+		endpoint.host = authority.substr(1, end - 1);
+		if (end + 1 < authority.size()) {
+			if (authority[end + 1] != ':') return std::nullopt;
+			endpoint.port = std::stoi(authority.substr(end + 2));
+		}
+	}
+	else {
+		const auto colon = authority.rfind(':');
+		if (colon != std::string::npos && authority.find(':') == colon) {
+			endpoint.host = authority.substr(0, colon);
+			endpoint.port = std::stoi(authority.substr(colon + 1));
+		}
+		else {
+			endpoint.host = authority;
+		}
+	}
+	if (endpoint.host.empty()) return std::nullopt;
+	if (endpoint.port == 0) endpoint.port = endpoint.scheme == "https" ? 443 : 80;
+	if (endpoint.port <= 0 || endpoint.port > 65535) return std::nullopt;
+	return endpoint;
 }
 
 bool no_proxy_matches(const std::string& origin) {
@@ -171,6 +229,282 @@ std::optional<ProxyConfig> configured_proxy(const std::string& origin) {
 		if (auto proxy = parse_proxy_url(value)) return proxy;
 	}
 	return std::nullopt;
+}
+
+std::optional<ProxyConfig> configured_http_proxy(const std::string& origin) {
+	auto proxy = configured_proxy(origin);
+	if (!proxy || proxy->kind != ProxyConfig::Kind::Http) return std::nullopt;
+	return proxy;
+}
+
+ProxyConfig configured_tor_proxy() {
+	const char* configured = std::getenv("MIST_TOR_PROXY_URL");
+	if (configured && *configured) {
+		if (auto proxy = parse_proxy_url(configured); proxy && proxy->kind == ProxyConfig::Kind::Socks5) return *proxy;
+		throw std::runtime_error("tor_proxy_invalid");
+	}
+	ProxyConfig proxy;
+	proxy.kind = ProxyConfig::Kind::Socks5;
+	proxy.host = "127.0.0.1";
+	proxy.port = 9050;
+	return proxy;
+}
+
+bool send_all_socket(socket_t sock, const void* data, std::size_t size) {
+	const auto* cursor = static_cast<const char*>(data);
+	while (size > 0) {
+		const auto sent = httplib::detail::send_socket(sock, cursor, size, CPPHTTPLIB_SEND_FLAGS);
+		if (sent <= 0) return false;
+		cursor += sent;
+		size -= static_cast<std::size_t>(sent);
+	}
+	return true;
+}
+
+bool read_exact_socket(socket_t sock, void* data, std::size_t size) {
+	auto* cursor = static_cast<char*>(data);
+	while (size > 0) {
+		const auto read = httplib::detail::read_socket(sock, cursor, size, CPPHTTPLIB_RECV_FLAGS);
+		if (read <= 0) return false;
+		cursor += read;
+		size -= static_cast<std::size_t>(read);
+	}
+	return true;
+}
+
+socket_t connect_socks5(const ProxyConfig& proxy, const HttpEndpoint& target) {
+	httplib::Error error = httplib::Error::Success;
+	socket_t sock = httplib::detail::create_client_socket(
+		proxy.host, std::string{}, proxy.port, AF_UNSPEC, true, false, nullptr,
+		5, 0, 10, 0, 10, 0, std::string{}, error);
+	if (sock == INVALID_SOCKET) throw std::runtime_error("tor_proxy_unreachable:" + httplib::to_string(error));
+
+	auto fail = [&](const char* message) -> socket_t {
+		httplib::detail::shutdown_socket(sock);
+		httplib::detail::close_socket(sock);
+		throw std::runtime_error(message);
+	};
+
+	if (!proxy.username.empty()) {
+		if (proxy.username.size() > 255 || proxy.password.size() > 255) return fail("tor_proxy_auth_invalid");
+		const unsigned char greeting[] = {0x05, 0x02, 0x00, 0x02};
+		if (!send_all_socket(sock, greeting, sizeof(greeting))) return fail("tor_proxy_handshake_failed");
+		unsigned char selected[2]{};
+		if (!read_exact_socket(sock, selected, sizeof(selected)) || selected[0] != 0x05) {
+			return fail("tor_proxy_handshake_failed");
+		}
+		if (selected[1] == 0x02) {
+			std::vector<unsigned char> auth{0x01, static_cast<unsigned char>(proxy.username.size())};
+			auth.insert(auth.end(), proxy.username.begin(), proxy.username.end());
+			auth.push_back(static_cast<unsigned char>(proxy.password.size()));
+			auth.insert(auth.end(), proxy.password.begin(), proxy.password.end());
+			if (!send_all_socket(sock, auth.data(), auth.size())) return fail("tor_proxy_auth_failed");
+			unsigned char result[2]{};
+			if (!read_exact_socket(sock, result, sizeof(result)) || result[0] != 0x01 || result[1] != 0x00) {
+				return fail("tor_proxy_auth_failed");
+			}
+		}
+		else if (selected[1] != 0x00) {
+			return fail("tor_proxy_auth_failed");
+		}
+	}
+	else {
+		const unsigned char greeting[] = {0x05, 0x01, 0x00};
+		if (!send_all_socket(sock, greeting, sizeof(greeting))) return fail("tor_proxy_handshake_failed");
+		unsigned char selected[2]{};
+		if (!read_exact_socket(sock, selected, sizeof(selected)) || selected[0] != 0x05 || selected[1] != 0x00) {
+			return fail("tor_proxy_handshake_failed");
+		}
+	}
+
+	if (target.host.size() > 255) return fail("tor_target_host_too_long");
+	std::vector<unsigned char> request{0x05, 0x01, 0x00, 0x03, static_cast<unsigned char>(target.host.size())};
+	request.insert(request.end(), target.host.begin(), target.host.end());
+	request.push_back(static_cast<unsigned char>((target.port >> 8) & 0xff));
+	request.push_back(static_cast<unsigned char>(target.port & 0xff));
+	if (!send_all_socket(sock, request.data(), request.size())) return fail("tor_proxy_connect_failed");
+
+	unsigned char header[4]{};
+	if (!read_exact_socket(sock, header, sizeof(header)) || header[0] != 0x05 || header[1] != 0x00) {
+		return fail("tor_proxy_connect_failed");
+	}
+	std::size_t address_bytes = 0;
+	if (header[3] == 0x01) address_bytes = 4;
+	else if (header[3] == 0x04) address_bytes = 16;
+	else if (header[3] == 0x03) {
+		unsigned char length = 0;
+		if (!read_exact_socket(sock, &length, 1)) return fail("tor_proxy_connect_failed");
+		address_bytes = length;
+	}
+	else {
+		return fail("tor_proxy_connect_failed");
+	}
+	std::vector<unsigned char> ignored(address_bytes + 2);
+	if (!read_exact_socket(sock, ignored.data(), ignored.size())) return fail("tor_proxy_connect_failed");
+	return sock;
+}
+
+std::string decode_chunked_body(const std::string& data) {
+	std::string output;
+	std::size_t pos = 0;
+	while (true) {
+		const auto line_end = data.find("\r\n", pos);
+		if (line_end == std::string::npos) throw std::runtime_error("tor_response_chunk_invalid");
+		std::string size_text = data.substr(pos, line_end - pos);
+		const auto semicolon = size_text.find(';');
+		if (semicolon != std::string::npos) size_text.erase(semicolon);
+		std::uint64_t size = 0;
+		std::stringstream input(size_text);
+		input >> std::hex >> size;
+		if (!input) throw std::runtime_error("tor_response_chunk_invalid");
+		pos = line_end + 2;
+		if (size == 0) return output;
+		if (size > data.size() - pos || pos + static_cast<std::size_t>(size) + 2 > data.size()) {
+			throw std::runtime_error("tor_response_chunk_truncated");
+		}
+		output.append(data.data() + pos, static_cast<std::size_t>(size));
+		pos += static_cast<std::size_t>(size);
+		if (data.compare(pos, 2, "\r\n") != 0) throw std::runtime_error("tor_response_chunk_invalid");
+		pos += 2;
+	}
+}
+
+HttpResponse parse_http_response(const std::string& raw) {
+	const auto header_end = raw.find("\r\n\r\n");
+	if (header_end == std::string::npos) throw std::runtime_error("tor_response_invalid");
+	const std::string headers_text = raw.substr(0, header_end);
+	const std::string body = raw.substr(header_end + 4);
+	std::istringstream headers(headers_text);
+	std::string status_line;
+	std::getline(headers, status_line);
+	if (!status_line.empty() && status_line.back() == '\r') status_line.pop_back();
+	std::istringstream status_input(status_line);
+	std::string http_version;
+	HttpResponse response;
+	status_input >> http_version >> response.status;
+	if (response.status <= 0) throw std::runtime_error("tor_response_invalid");
+
+	bool chunked = false;
+	std::optional<std::size_t> content_length;
+	std::string line;
+	while (std::getline(headers, line)) {
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		const auto colon = line.find(':');
+		if (colon == std::string::npos) continue;
+		std::string key = lowercase(trim_copy(line.substr(0, colon)));
+		std::string value = lowercase(trim_copy(line.substr(colon + 1)));
+		if (key == "transfer-encoding" && value.find("chunked") != std::string::npos) chunked = true;
+		else if (key == "content-length") content_length = static_cast<std::size_t>(std::stoull(value));
+	}
+	if (chunked) response.body = decode_chunked_body(body);
+	else if (content_length) {
+		if (*content_length > body.size()) throw std::runtime_error("tor_response_truncated");
+		response.body = body.substr(0, *content_length);
+	}
+	else {
+		response.body = body;
+	}
+	return response;
+}
+
+bool ssl_write_all(SSL* ssl, const std::string& data) {
+	std::size_t offset = 0;
+	while (offset < data.size()) {
+		const int sent = SSL_write(ssl, data.data() + offset, static_cast<int>(std::min<std::size_t>(data.size() - offset, 16 * 1024)));
+		if (sent <= 0) return false;
+		offset += static_cast<std::size_t>(sent);
+	}
+	return true;
+}
+
+HttpResponse http_request_via_tor(const std::string& origin, const std::string& path,
+	const std::string& method, const std::string& body, const httplib::Headers& headers) {
+	const auto target = parse_origin_endpoint(origin);
+	if (!target) throw std::runtime_error("tor_target_invalid");
+	ProxyConfig proxy = configured_tor_proxy();
+	socket_t sock = connect_socks5(proxy, *target);
+
+	auto close_socket = [&] {
+		httplib::detail::shutdown_socket(sock);
+		httplib::detail::close_socket(sock);
+	};
+
+	std::ostringstream request;
+	request << method << ' ' << (path.empty() ? "/" : path) << " HTTP/1.1\r\n";
+	request << "Host: " << target->host;
+	if (!((target->scheme == "https" && target->port == 443) ||
+		(target->scheme == "http" && target->port == 80))) {
+		request << ':' << target->port;
+	}
+	request << "\r\nUser-Agent: MIST/" << MIST_CLIENT_VERSION << "\r\nAccept: application/json\r\nConnection: close\r\n";
+	for (const auto& header : headers) request << header.first << ": " << header.second << "\r\n";
+	if (!body.empty()) {
+		request << "Content-Type: application/json\r\nContent-Length: " << body.size() << "\r\n";
+	}
+	request << "\r\n" << body;
+	const std::string request_text = request.str();
+
+	std::string raw_response;
+	if (target->scheme == "https") {
+		SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+		if (!ctx) {
+			close_socket();
+			throw std::runtime_error("tor_tls_context_failed");
+		}
+		SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+#ifdef __ANDROID__
+		if (auto* store = create_android_ca_store()) SSL_CTX_set_cert_store(ctx, store);
+		else SSL_CTX_set_default_verify_paths(ctx);
+#else
+		SSL_CTX_set_default_verify_paths(ctx);
+#endif
+		SSL* ssl = SSL_new(ctx);
+		if (!ssl) {
+			SSL_CTX_free(ctx);
+			close_socket();
+			throw std::runtime_error("tor_tls_failed");
+		}
+		SSL_set_fd(ssl, static_cast<int>(sock));
+		SSL_set_tlsext_host_name(ssl, target->host.c_str());
+		X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+		X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+		X509_VERIFY_PARAM_set1_host(param, target->host.c_str(), 0);
+		if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
+			SSL_free(ssl);
+			SSL_CTX_free(ctx);
+			close_socket();
+			throw std::runtime_error("tor_tls_verify_failed");
+		}
+		if (!ssl_write_all(ssl, request_text)) {
+			SSL_free(ssl);
+			SSL_CTX_free(ctx);
+			close_socket();
+			throw std::runtime_error("tor_request_write_failed");
+		}
+		char buffer[16 * 1024];
+		while (true) {
+			const int read = SSL_read(ssl, buffer, sizeof(buffer));
+			if (read > 0) raw_response.append(buffer, read);
+			else break;
+		}
+		SSL_shutdown(ssl);
+		SSL_free(ssl);
+		SSL_CTX_free(ctx);
+	}
+	else {
+		if (!send_all_socket(sock, request_text.data(), request_text.size())) {
+			close_socket();
+			throw std::runtime_error("tor_request_write_failed");
+		}
+		char buffer[16 * 1024];
+		while (true) {
+			const auto read = httplib::detail::read_socket(sock, buffer, sizeof(buffer), CPPHTTPLIB_RECV_FLAGS);
+			if (read > 0) raw_response.append(buffer, static_cast<std::size_t>(read));
+			else break;
+		}
+	}
+	close_socket();
+	return parse_http_response(raw_response);
 }
 
 const char* client_platform() {
@@ -320,7 +654,7 @@ X509_STORE* create_android_ca_store() {
 #endif
 
 void configure_http_client(httplib::Client& http, const std::string& origin) {
-	if (auto proxy = configured_proxy(origin)) {
+	if (auto proxy = configured_http_proxy(origin)) {
 		http.set_proxy(proxy->host, proxy->port);
 		if (!proxy->username.empty()) http.set_proxy_basic_auth(proxy->username, proxy->password);
 	}
@@ -537,6 +871,21 @@ void Client::stop() {
 
 Json Client::post_json(const std::string& path, const Json& body) {
 	const auto endpoint = split_server_url(server_);
+	ConnectionRouteMode mode = ConnectionRouteMode::P2P;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		mode = route_mode_;
+	}
+	if (mode == ConnectionRouteMode::Tor) {
+		const auto response = http_request_via_tor(endpoint.first, endpoint.second + path, "POST", body.dump(),
+			httplib::Headers{{"Authorization", "Bearer " + auth_token_}});
+		if (response.body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
+		Json parsed = Json::parse(response.body.empty() ? "{}" : response.body);
+		if (response.status < 200 || response.status >= 300) {
+			throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response.status)));
+		}
+		return parsed;
+	}
 	httplib::Client http(endpoint.first);
 	http.set_connection_timeout(5, 0);
 	http.set_read_timeout(10, 0);
@@ -647,18 +996,41 @@ bool Client::install_update(const Json& policy, std::string& error) {
 	http.set_connection_timeout(10, 0);
 	http.set_read_timeout(120, 0);
 	http.set_write_timeout(30, 0);
-	configure_http_client(http, endpoint.first);
-	const auto response = http.Get(endpoint.second);
-	if (!response) {
-		error = "update_download_failed:" + httplib::to_string(response.error());
-		return false;
+	std::string update_body;
+	ConnectionRouteMode mode = ConnectionRouteMode::P2P;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		mode = route_mode_;
 	}
-	if (response->status < 200 || response->status >= 300 || response->body.empty()) {
-		error = "update_download_http_" + std::to_string(response->status);
-		return false;
+	if (mode == ConnectionRouteMode::Tor) {
+		try {
+			const auto response = http_request_via_tor(endpoint.first, endpoint.second, "GET", std::string{}, {});
+			if (response.status < 200 || response.status >= 300 || response.body.empty()) {
+				error = "update_download_http_" + std::to_string(response.status);
+				return false;
+			}
+			update_body = std::move(response.body);
+		}
+		catch (const std::exception& exception) {
+			error = std::string("update_download_failed:") + exception.what();
+			return false;
+		}
 	}
-	if (response->body.size() > kMaxUpdateBytes ||
-		lowercase(sha256hex(response->body)) != sha256) {
+	else {
+		configure_http_client(http, endpoint.first);
+		const auto response = http.Get(endpoint.second);
+		if (!response) {
+			error = "update_download_failed:" + httplib::to_string(response.error());
+			return false;
+		}
+		if (response->status < 200 || response->status >= 300 || response->body.empty()) {
+			error = "update_download_http_" + std::to_string(response->status);
+			return false;
+		}
+		update_body = std::move(response->body);
+	}
+	if (update_body.size() > kMaxUpdateBytes ||
+		lowercase(sha256hex(update_body)) != sha256) {
 		error = "update_hash_mismatch";
 		return false;
 	}
@@ -669,7 +1041,7 @@ bool Client::install_update(const Json& policy, std::string& error) {
 			error = "update_write_failed";
 			return false;
 		}
-		output.write(response->body.data(), static_cast<std::streamsize>(response->body.size()));
+		output.write(update_body.data(), static_cast<std::streamsize>(update_body.size()));
 		if (!output.good()) {
 			error = "update_write_failed";
 			return false;
@@ -859,12 +1231,14 @@ Json Client::send_message(const std::string& session_id, const std::string& text
 
 Json Client::offer_file(const std::string& session_id, const std::string& file_path) {
 	ClientSession session;
+	ConnectionRouteMode mode = ConnectionRouteMode::P2P;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		const auto it = sessions_.find(session_id);
 		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
 		if (!it->second.keep_alive) throw std::runtime_error("file_transfer_requires_persistent_session");
 		session = it->second;
+		mode = route_mode_;
 	}
 	Json offer = file_transfers_.provide(file_path, session.aes_key, session.expires_at);
 	const std::string transfer_id = offer.at("transfer_id").get<std::string>();
@@ -887,8 +1261,13 @@ Json Client::offer_file(const std::string& session_id, const std::string& file_p
 			});
 		}
 		relay_ready = true;
+		if (mode != ConnectionRouteMode::P2P) offer["endpoints"] = Json::array();
 	}
 	catch (const std::exception& error) {
+		if (mode != ConnectionRouteMode::P2P) {
+			file_transfers_.cancel(transfer_id);
+			throw std::runtime_error(std::string("relay_unavailable:") + error.what());
+		}
 		if (!offer.contains("endpoints") || !offer["endpoints"].is_array() || offer["endpoints"].empty()) {
 			file_transfers_.cancel(transfer_id);
 			throw std::runtime_error(std::string("relay_unavailable:") + error.what());
@@ -920,12 +1299,15 @@ Json Client::offer_file(const std::string& session_id, const std::string& file_p
 Json Client::download_file(const std::string& session_id, const Json& offer,
 	const std::string& destination_directory, TransferProgress progress) {
 	ClientSession session;
+	ConnectionRouteMode mode = ConnectionRouteMode::P2P;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		const auto it = sessions_.find(session_id);
 		if (it == sessions_.end()) throw std::runtime_error("session_not_active");
 		session = it->second;
+		mode = route_mode_;
 	}
+	Json effective_offer = offer;
 	RelayChunkFetcher relay_fetcher;
 	if (offer.contains("relay") && offer["relay"].is_object() &&
 		offer["relay"].value("mode", "") == "server") {
@@ -940,7 +1322,11 @@ Json Client::download_file(const std::string& session_id, const Json& offer,
 			return result.at("envelope");
 		};
 	}
-	return file_transfers_.download(offer, session.aes_key, destination_directory,
+	if (mode != ConnectionRouteMode::P2P) {
+		if (!relay_fetcher) throw std::runtime_error("relay_unavailable");
+		effective_offer["endpoints"] = Json::array();
+	}
+	return file_transfers_.download(effective_offer, session.aes_key, destination_directory,
 		std::move(progress), std::move(relay_fetcher));
 }
 
@@ -980,6 +1366,16 @@ void Client::clear_local_session(const std::string& session_id) {
 	sessions_.erase(session_id);
 	session_transfers_.erase(session_id);
 	for (const auto& transfer : transfers) file_transfers_.cancel(transfer);
+}
+
+void Client::set_route_mode(ConnectionRouteMode mode) {
+	std::lock_guard<std::mutex> lock(mutex_);
+	route_mode_ = mode;
+}
+
+ConnectionRouteMode Client::route_mode() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	return route_mode_;
 }
 
 TotpBinding Client::totp_binding() const {
