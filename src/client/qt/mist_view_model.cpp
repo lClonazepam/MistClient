@@ -55,6 +55,10 @@ QString updatePlatform() {
 	return QStringLiteral("windows");
 #elif defined(Q_OS_ANDROID)
 	return QStringLiteral("android");
+#elif defined(Q_OS_IOS)
+	return QStringLiteral("ios");
+#elif defined(Q_OS_MACOS)
+	return QStringLiteral("macos");
 #else
 	return QStringLiteral("linux");
 #endif
@@ -663,6 +667,10 @@ void MistViewModel::installUpdate() {
 	const QString suffix = QStringLiteral(".exe");
 #elif defined(Q_OS_ANDROID)
 	const QString suffix = QStringLiteral(".apk");
+#elif defined(Q_OS_IOS)
+	const QString suffix = QStringLiteral(".ipa");
+#elif defined(Q_OS_MACOS)
+	const QString suffix = QStringLiteral(".dmg");
 #else
 	const QString suffix = QStringLiteral(".deb");
 #endif
@@ -754,6 +762,16 @@ void MistViewModel::installUpdate() {
 		}
 #elif defined(Q_OS_ANDROID)
 		if (launchAndroidInstaller(path) ||
+			QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+			QCoreApplication::quit();
+		}
+#elif defined(Q_OS_IOS)
+		update_status_ = chinese_
+			? QStringLiteral("iOS 版本请通过 App Store 或 TestFlight 更新")
+			: QStringLiteral("Update iOS builds through App Store or TestFlight");
+		emit updateChanged();
+#elif defined(Q_OS_MACOS)
+		if (QProcess::startDetached(QStringLiteral("open"), {path}) ||
 			QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
 			QCoreApplication::quit();
 		}
@@ -1016,6 +1034,12 @@ void MistViewModel::openSystemProxySettings() {
 		}
 		return QVariant{};
 	});
+#elif defined(Q_OS_IOS)
+	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/proxy-guide")));
+#elif defined(Q_OS_MACOS)
+	if (!QProcess::startDetached(QStringLiteral("open"), {QStringLiteral("x-apple.systempreferences:com.apple.Network-Settings.extension")})) {
+		QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/proxy-guide")));
+	}
 #else
 	if (!QProcess::startDetached(QStringLiteral("gnome-control-center"), {QStringLiteral("network")})) {
 		QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/proxy-guide")));

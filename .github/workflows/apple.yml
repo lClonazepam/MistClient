@@ -1,0 +1,107 @@
+name: Apple clients
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - CMakeLists.txt
+      - include/**
+      - src/**
+      - packaging/apple/**
+      - .github/workflows/apple.yml
+
+jobs:
+  macos:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [full, lite]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Qt and build dependencies
+        run: |
+          python -m pip install aqtinstall
+          aqt install-qt mac desktop 6.10.2 macos -O "$RUNNER_TEMP/Qt" || \
+            aqt install-qt mac desktop 6.10.2 clang_64 -O "$RUNNER_TEMP/Qt"
+          brew install ninja openssl@3
+
+      - name: Build ${{ matrix.flavor }} macOS app
+        env:
+          QT_MACOS_ROOT: ${{ runner.temp }}/Qt/6.10.2/macos
+          OPENSSL_ROOT_DIR: /opt/homebrew/opt/openssl@3
+          MIST_VERSION: 0.6.5
+        run: |
+          if [ ! -d "$QT_MACOS_ROOT" ]; then
+            export QT_MACOS_ROOT="$(find "$RUNNER_TEMP/Qt/6.10.2" -maxdepth 1 -type d -name 'clang_64' -print -quit)"
+          fi
+          if [ ! -d "$OPENSSL_ROOT_DIR" ]; then
+            export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          fi
+          bash packaging/apple/build-macos.sh "${{ matrix.flavor }}" "$RUNNER_TEMP/release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIST-macOS-${{ matrix.flavor }}-0.6.5
+          path: |
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/*.sha256
+
+  ios-simulator:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [full, lite]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Qt
+        run: |
+          python -m pip install aqtinstall
+          aqt install-qt mac desktop 6.10.2 macos -O "$RUNNER_TEMP/Qt" || \
+            aqt install-qt mac desktop 6.10.2 clang_64 -O "$RUNNER_TEMP/Qt"
+          aqt install-qt mac ios 6.10.2 ios -O "$RUNNER_TEMP/Qt"
+
+      - name: Build OpenSSL for iOS simulator
+        run: |
+          curl -fsSLO https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz
+          tar -xzf openssl-3.5.5.tar.gz
+          cd openssl-3.5.5
+          export CROSS_TOP="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
+          export CROSS_SDK="iPhoneSimulator.sdk"
+          ./Configure iossimulator-xcrun -arch arm64 no-shared no-tests --prefix="$RUNNER_TEMP/openssl-ios-sim"
+          make -j3
+          make install_sw
+
+      - name: Build ${{ matrix.flavor }} iOS simulator app
+        env:
+          QT_IOS_ROOT: ${{ runner.temp }}/Qt/6.10.2/ios
+          QT_HOST_PATH: ${{ runner.temp }}/Qt/6.10.2/macos
+          OPENSSL_ROOT_DIR: ${{ runner.temp }}/openssl-ios-sim
+          MIST_VERSION: 0.6.5
+          MIST_IOS_SDK: iphonesimulator
+          MIST_IOS_ARCHS: arm64
+          MIST_IOS_CODE_SIGNING_ALLOWED: "NO"
+          MIST_IOS_CODE_SIGNING_REQUIRED: "NO"
+        run: |
+          if [ ! -d "$QT_HOST_PATH" ]; then
+            export QT_HOST_PATH="$(find "$RUNNER_TEMP/Qt/6.10.2" -maxdepth 1 -type d -name 'clang_64' -print -quit)"
+          fi
+          bash packaging/apple/build-ios.sh "${{ matrix.flavor }}" "$RUNNER_TEMP/release"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MIST-iOS-simulator-${{ matrix.flavor }}-0.6.5
+          path: |
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/*.sha256

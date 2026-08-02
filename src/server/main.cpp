@@ -67,6 +67,14 @@ struct Config {
 	std::string android_lite_update_sha256;
 	std::string android_lite_update_signature;
 	std::string android_lite_update_file;
+	std::string macos_update_url;
+	std::string macos_update_sha256;
+	std::string macos_update_signature;
+	std::string macos_update_file;
+	std::string ios_update_url;
+	std::string ios_update_sha256;
+	std::string ios_update_signature;
+	std::string ios_update_file;
 	std::string relay_storage_dir = "/tmp/mist-relay";
 	std::uint64_t max_relay_file_bytes = 512ULL * 1024ULL * 1024ULL;
 	std::size_t max_relay_transfers = 256;
@@ -256,6 +264,16 @@ Json version_policy(const Json& body) {
 		update_url = config.android_update_url;
 		update_sha256 = config.android_update_sha256;
 		update_signature = config.android_update_signature;
+	}
+	else if (platform == "macos" && !config.macos_update_url.empty()) {
+		update_url = config.macos_update_url;
+		update_sha256 = config.macos_update_sha256;
+		update_signature = config.macos_update_signature;
+	}
+	else if (platform == "ios" && !config.ios_update_url.empty()) {
+		update_url = config.ios_update_url;
+		update_sha256 = config.ios_update_sha256;
+		update_signature = config.ios_update_signature;
 	}
 	return Json{
 		{"current_version", client_version},
@@ -1072,6 +1090,14 @@ void parse_args(int argc, char** argv) {
 	if (const char* value = std::getenv("MIST_UPDATE_SHA256_ANDROID_LITE")) config.android_lite_update_sha256 = value;
 	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_ANDROID_LITE")) config.android_lite_update_signature = value;
 	if (const char* value = std::getenv("MIST_UPDATE_FILE_ANDROID_LITE")) config.android_lite_update_file = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL_MACOS")) config.macos_update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256_MACOS")) config.macos_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_MACOS")) config.macos_update_signature = value;
+	if (const char* value = std::getenv("MIST_UPDATE_FILE_MACOS")) config.macos_update_file = value;
+	if (const char* value = std::getenv("MIST_UPDATE_URL_IOS")) config.ios_update_url = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SHA256_IOS")) config.ios_update_sha256 = value;
+	if (const char* value = std::getenv("MIST_UPDATE_SIGNATURE_IOS")) config.ios_update_signature = value;
+	if (const char* value = std::getenv("MIST_UPDATE_FILE_IOS")) config.ios_update_file = value;
 	if (const char* value = std::getenv("MIST_RELAY_STORAGE_DIR")) config.relay_storage_dir = value;
 	if (const char* value = std::getenv("MIST_RELAY_MAX_FILE_BYTES")) config.max_relay_file_bytes = std::stoull(value);
 }
@@ -1121,6 +1147,10 @@ int main(int argc, char** argv) {
 			"application/vnd.android.package-archive");
 		update_download(server, "/updates/android-lite", config.android_lite_update_file,
 			"application/vnd.android.package-archive");
+		update_download(server, "/updates/macos", config.macos_update_file,
+			"application/x-apple-diskimage");
+		update_download(server, "/updates/ios", config.ios_update_file,
+			"application/octet-stream");
 		post(server, "/key/generate", generate_key);
 		post(server, "/key/redeem", redeem_key, false);
 		post(server, "/session/create", create_session);

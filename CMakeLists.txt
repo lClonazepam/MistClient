@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.24)
 project(Mist LANGUAGES CXX)
 
 set(MIST_VERSION "0.6.5" CACHE STRING "MIST client and server version")
+set(MIST_APPLE_BUNDLE_ID "io.mist.client" CACHE STRING "Apple bundle identifier for the full MIST client")
+set(MIST_APPLE_LITE_BUNDLE_ID "io.mist.client.lite" CACHE STRING "Apple bundle identifier for the Lite MIST client")
+set(MIST_APPLE_BUILD_NUMBER "11" CACHE STRING "Apple CFBundleVersion build number")
 
 include(CTest)
 
@@ -40,12 +43,14 @@ add_library(mist_common
 target_include_directories(mist_common PUBLIC include)
 target_link_libraries(mist_common PUBLIC OpenSSL::SSL OpenSSL::Crypto nlohmann_json::nlohmann_json)
 
-add_executable(mist_server
-  src/server/main.cpp
-)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_executable(mist_server
+    src/server/main.cpp
+  )
 
-target_link_libraries(mist_server PRIVATE mist_common httplib::httplib)
-target_compile_definitions(mist_server PRIVATE MIST_SERVER_VERSION="${MIST_VERSION}")
+  target_link_libraries(mist_server PRIVATE mist_common httplib::httplib)
+  target_compile_definitions(mist_server PRIVATE MIST_SERVER_VERSION="${MIST_VERSION}")
+endif()
 
 add_library(mist_client_core
   src/client/client.cpp
@@ -70,11 +75,13 @@ if(MIST_LITE_DEFAULT)
   target_compile_definitions(mist_client_core PUBLIC MIST_LITE_DEFAULT_BUILD=1)
 endif()
 
-add_executable(mist_client
-  src/client/main.cpp
-)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_executable(mist_client
+    src/client/main.cpp
+  )
 
-target_link_libraries(mist_client PRIVATE mist_client_core)
+  target_link_libraries(mist_client PRIVATE mist_client_core)
+endif()
 
 if(WIN32 OR MIST_BUILD_QT_UI)
   if(POLICY CMP0169)
@@ -112,7 +119,7 @@ if(WIN32)
     ole32
     uuid
   )
-else()
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT APPLE)
   find_package(PkgConfig)
   if(PkgConfig_FOUND)
     pkg_check_modules(GTK3 gtk+-3.0)
@@ -185,6 +192,39 @@ if(MIST_BUILD_QT_UI)
 	if(MIST_LITE_DEFAULT)
 	  target_compile_definitions(mist_client_qt PRIVATE MIST_LITE_DEFAULT_BUILD=1)
 	endif()
+    if(APPLE)
+      if(MIST_LITE_DEFAULT)
+        set(_mist_apple_bundle_id "${MIST_APPLE_LITE_BUNDLE_ID}")
+        set(_mist_apple_name "MIST Lite")
+      else()
+        set(_mist_apple_bundle_id "${MIST_APPLE_BUNDLE_ID}")
+        set(_mist_apple_name "MIST")
+      endif()
+      set_target_properties(mist_client_qt PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_BUNDLE_NAME "${_mist_apple_name}"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${_mist_apple_bundle_id}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${MIST_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${MIST_APPLE_BUILD_NUMBER}"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/apple/Info.plist.in"
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${_mist_apple_bundle_id}"
+        XCODE_ATTRIBUTE_MARKETING_VERSION "${MIST_VERSION}"
+        XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${MIST_APPLE_BUILD_NUMBER}"
+      )
+      if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        target_compile_definitions(mist_client_qt PRIVATE MIST_APPLE_MOBILE=1)
+        set_target_properties(mist_client_qt PROPERTIES
+          XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+          XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "15.0"
+          XCODE_ATTRIBUTE_ENABLE_BITCODE "NO"
+          XCODE_ATTRIBUTE_CODE_SIGN_STYLE "Automatic"
+        )
+      else()
+        set_target_properties(mist_client_qt PROPERTIES
+          XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/apple/macos/Mist.entitlements"
+        )
+      endif()
+    endif()
     if(WIN32)
       set_target_properties(mist_client_qt PROPERTIES WIN32_EXECUTABLE TRUE)
       target_compile_definitions(mist_client_qt PRIVATE UNICODE _UNICODE)

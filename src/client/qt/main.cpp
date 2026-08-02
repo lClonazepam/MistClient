@@ -74,7 +74,11 @@ int main(int argc, char* argv[]) {
 	QGuiApplication app(argc, argv);
 	QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/src/client/mist.png")));
 	QCoreApplication::setOrganizationName("MIST");
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
+	QCoreApplication::setApplicationName("MIST");
+#else
 	QCoreApplication::setApplicationName("MIST Desktop");
+#endif
 	QQuickStyle::setStyle("Basic");
 
 	QString server = QStringLiteral("https://pct.monster/mist-api");
@@ -107,7 +111,7 @@ int main(int argc, char* argv[]) {
 	QQmlApplicationEngine engine;
 	engine.rootContext()->setContextProperty(QStringLiteral("mist"), &view_model);
 	engine.rootContext()->setContextProperty(QStringLiteral("mistLite"), lite);
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
 	engine.rootContext()->setContextProperty(QStringLiteral("mistMobile"), true);
 #else
 	engine.rootContext()->setContextProperty(QStringLiteral("mistMobile"), false);

@@ -37,6 +37,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 namespace mist {
 namespace {
 
@@ -512,6 +516,10 @@ const char* client_platform() {
 	return "windows";
 #elif defined(__ANDROID__)
 	return "android";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+	return "ios";
+#elif defined(__APPLE__) && TARGET_OS_MAC
+	return "macos";
 #else
 	return "linux";
 #endif
@@ -603,6 +611,10 @@ std::filesystem::path update_suffix_path(const std::string& version) {
 	const char* suffix = ".exe";
 #elif defined(__ANDROID__)
 	const char* suffix = ".apk";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+	const char* suffix = ".ipa";
+#elif defined(__APPLE__) && TARGET_OS_MAC
+	const char* suffix = ".dmg";
 #else
 	const char* suffix = ".deb";
 #endif
@@ -1067,6 +1079,20 @@ bool Client::install_update(const Json& policy, std::string& error) {
 #elif defined(__ANDROID__)
 	error = "android_update_requires_qt";
 	return false;
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+	error = "ios_update_requires_app_store";
+	return false;
+#elif defined(__APPLE__) && TARGET_OS_MAC
+	const pid_t child = fork();
+	if (child < 0) {
+		error = "update_launch_failed";
+		return false;
+	}
+	if (child == 0) {
+		execlp("open", "open", path.c_str(), static_cast<char*>(nullptr));
+		_exit(127);
+	}
+	return true;
 #else
 	const pid_t child = fork();
 	if (child < 0) {
