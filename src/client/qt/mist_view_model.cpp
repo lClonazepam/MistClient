@@ -1028,7 +1028,7 @@ void MistViewModel::openProxyGuide() {
 }
 
 void MistViewModel::openRouteModeGuide() {
-	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/learn_proxy")));
+	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/faq")));
 }
 
 void MistViewModel::handleEvent(const mist::Json& event) {
