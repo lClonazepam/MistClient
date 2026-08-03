@@ -75,6 +75,13 @@ if(MIST_LITE_DEFAULT)
   target_compile_definitions(mist_client_core PUBLIC MIST_LITE_DEFAULT_BUILD=1)
 endif()
 
+add_library(mist_integration_sdk
+  src/client/integration.cpp
+)
+
+target_link_libraries(mist_integration_sdk PUBLIC mist_client_core)
+target_include_directories(mist_integration_sdk PUBLIC include)
+
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_executable(mist_client
     src/client/main.cpp
@@ -270,4 +277,12 @@ if(BUILD_TESTING)
   add_executable(mist_file_transfer_test tests/file_transfer_test.cpp)
   target_link_libraries(mist_file_transfer_test PRIVATE mist_client_core)
   add_test(NAME mist_file_transfer_test COMMAND mist_file_transfer_test)
+
+  add_executable(mist_integration_sdk_test tests/integration_sdk_test.cpp)
+  target_link_libraries(mist_integration_sdk_test PRIVATE mist_integration_sdk)
+  add_test(NAME mist_integration_sdk_test
+    COMMAND ${CMAKE_COMMAND} -E env
+      "USERPROFILE=${CMAKE_CURRENT_BINARY_DIR}/test-home"
+      "HOME=${CMAKE_CURRENT_BINARY_DIR}/test-home"
+      $<TARGET_FILE:mist_integration_sdk_test>)
 endif()
