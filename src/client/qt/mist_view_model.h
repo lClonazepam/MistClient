@@ -186,6 +186,7 @@ public:
 	Q_INVOKABLE void openSystemProxySettings();
 	Q_INVOKABLE void openProxyGuide();
 	Q_INVOKABLE void openRouteModeGuide();
+	Q_INVOKABLE void openRelayServerGuide();
 	Q_INVOKABLE void testCustomRelay();
 	Q_INVOKABLE void applyCustomRelay();
 	Q_INVOKABLE void useOfficialRelay();

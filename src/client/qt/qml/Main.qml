@@ -1362,6 +1362,10 @@ ApplicationWindow {
                                     font.pixelSize: 13
                                     wrapMode: Text.WordWrap
                                 }
+                                MistButton {
+                                    text: mist.chinese ? "部署自己的中继服务器" : "Deploy your own relay server"
+                                    onClicked: mist.openRelayServerGuide()
+                                }
                                 TextField {
                                     id: customRelayInput
                                     width: parent.width

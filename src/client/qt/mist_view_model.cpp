@@ -1162,6 +1162,10 @@ void MistViewModel::openRouteModeGuide() {
 	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/faq")));
 }
 
+void MistViewModel::openRelayServerGuide() {
+	QDesktopServices::openUrl(QUrl(QStringLiteral("https://pct.monster/relay-server")));
+}
+
 void MistViewModel::handleEvent(const mist::Json& event) {
 	const std::string type = event.value("type", "");
 	if (type == "identity_updated") {
