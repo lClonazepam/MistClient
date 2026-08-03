@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Mist LANGUAGES CXX)
 
-set(MIST_VERSION "0.6.5" CACHE STRING "MIST client and server version")
+set(MIST_VERSION "0.6.6" CACHE STRING "MIST client and server version")
 set(MIST_APPLE_BUNDLE_ID "io.mist.client" CACHE STRING "Apple bundle identifier for the full MIST client")
 set(MIST_APPLE_LITE_BUNDLE_ID "io.mist.client.lite" CACHE STRING "Apple bundle identifier for the Lite MIST client")
 set(MIST_APPLE_BUILD_NUMBER "11" CACHE STRING "Apple CFBundleVersion build number")

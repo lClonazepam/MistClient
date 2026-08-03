@@ -16,7 +16,7 @@ Required environment:
 ```bash
 QT_MACOS_ROOT=/path/to/Qt/<version>/macos
 OPENSSL_ROOT_DIR=/path/to/openssl
-MIST_VERSION=0.6.5
+MIST_VERSION=0.6.6
 ```
 
 The produced ZIP is suitable for CI smoke testing and manual local testing. Public distribution still needs Developer ID signing and notarization.
@@ -36,7 +36,7 @@ Required environment:
 QT_IOS_ROOT=/path/to/Qt/<version>/ios
 QT_HOST_PATH=/path/to/Qt/<version>/macos
 OPENSSL_ROOT_DIR=/path/to/openssl-ios-sim
-MIST_VERSION=0.6.5
+MIST_VERSION=0.6.6
 ```
 
 The default build uses:

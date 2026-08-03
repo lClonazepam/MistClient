@@ -387,6 +387,11 @@ bool MessageListModel::hasProtectedContent() const {
 MistViewModel::MistViewModel(QString server, QObject* parent)
 	: QObject(parent), messages_(this) {
 	QSettings settings(QStringLiteral("PrologueStudio"), QStringLiteral("MIST"));
+	official_server_url_ = server.trimmed();
+	custom_relay_url_ = settings.value(QStringLiteral("customRelayUrl")).toString().trimmed();
+	custom_relay_status_ = custom_relay_url_.isEmpty()
+		? QStringLiteral("Using official MIST relay")
+		: QStringLiteral("Custom relay saved");
 	route_mode_ = std::clamp(settings.value(QStringLiteral("routeMode"), 0).toInt(), 0, 2);
 	connect(&messages_, &MessageListModel::protectedContentChanged,
 		this, &MistViewModel::updateCaptureProtection);
@@ -405,7 +410,49 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 	connect(&tick_timer_, &QTimer::timeout, this, &MistViewModel::tick);
 	tick_timer_.start(100);
 	updateNetworkPrivacyState();
+	createClient(custom_relay_url_.isEmpty() ? official_server_url_ : custom_relay_url_);
+	if (!client_ && !custom_relay_url_.isEmpty()) createClient(official_server_url_);
+}
 
+MistViewModel::~MistViewModel() {
+	if (client_) client_->stop();
+	futures_.waitForFinished();
+}
+
+void MistViewModel::resetConnectionState() {
+	live_id_.clear();
+	session_id_.clear();
+	peer_id_.clear();
+	incoming_session_.clear();
+	incoming_peer_.clear();
+	one_time_key_.clear();
+	incoming_file_offer_ = mist::Json{};
+	incoming_file_session_.clear();
+	file_name_.clear();
+	file_size_text_.clear();
+	file_transfer_status_.clear();
+	file_transfer_progress_ = 0.0;
+	file_transferring_ = false;
+	identity_expires_at_ = 0;
+	identity_seconds_ = 0;
+	identity_progress_ = 0.0;
+	messages_.clear();
+	emit identityChanged();
+	emit onlineChanged();
+	emit connectedChanged();
+	emit incomingChanged();
+	emit oneTimeKeyChanged();
+	emit fileOfferChanged();
+	emit fileTransferChanged();
+	emit identityTimingChanged();
+}
+
+void MistViewModel::createClient(const QString& server) {
+	if (client_) client_->stop();
+	futures_.waitForFinished();
+	client_.reset();
+	client_started_ = false;
+	resetConnectionState();
 	try {
 		QPointer<MistViewModel> guard(this);
 		client_ = std::make_shared<mist::Client>(
@@ -422,19 +469,19 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 				});
 			});
 		client_->set_route_mode(coreRouteMode(route_mode_));
+		active_server_url_ = QString::fromStdString(client_->server_url());
 		bound_ = client_->totp_binding().confirmed;
 		emit boundChanged();
+		emit customRelayChanged();
 		startClientIfAllowed();
 	}
 	catch (const std::exception& error) {
 		setStatus(QStringLiteral("Client initialization failed"));
 		showToast(QString::fromUtf8(error.what()));
+		custom_relay_state_ = 0;
+		custom_relay_status_ = QString::fromUtf8(error.what());
+		emit customRelayChanged();
 	}
-}
-
-MistViewModel::~MistViewModel() {
-	if (client_) client_->stop();
-	futures_.waitForFinished();
 }
 
 QString MistViewModel::totpSecret() const {
@@ -510,6 +557,66 @@ void MistViewModel::setRouteMode(int value) {
 	if (old_required != networkPrivacyConfirmationRequired()) emit networkPrivacyChanged();
 	showToast(routeModeLabel());
 	if (route_mode_ != 0) startClientIfAllowed();
+}
+
+void MistViewModel::setCustomRelayUrl(QString value) {
+	value = value.trimmed();
+	if (custom_relay_url_ == value) return;
+	custom_relay_url_ = std::move(value);
+	custom_relay_state_ = -1;
+	custom_relay_status_ = custom_relay_url_.isEmpty()
+		? QStringLiteral("Using official MIST relay")
+		: QStringLiteral("Not tested");
+	emit customRelayChanged();
+}
+
+void MistViewModel::testCustomRelay() {
+	if (!client_ || custom_relay_testing_) return;
+	const QString target = custom_relay_url_.trimmed().isEmpty() ? official_server_url_ : custom_relay_url_.trimmed();
+	custom_relay_testing_ = true;
+	custom_relay_state_ = -1;
+	custom_relay_status_ = chinese_ ? QStringLiteral("正在测试") : QStringLiteral("Testing");
+	emit customRelayChanged();
+	const auto client = client_;
+	QPointer<MistViewModel> guard(this);
+	futures_.addFuture(QtConcurrent::run([client, guard, target] {
+		bool ok = false;
+		QString message;
+		try {
+			const auto result = client->test_relay_server(target.toStdString());
+			ok = result.value("ok", false);
+			message = ok ? QStringLiteral("relay_online") : QStringLiteral("relay_rejected");
+		}
+		catch (const std::exception& error) {
+			message = QString::fromUtf8(error.what());
+		}
+		postToGui(guard, [ok, message](MistViewModel& view) {
+			view.custom_relay_testing_ = false;
+			view.custom_relay_state_ = ok ? 1 : 0;
+			view.custom_relay_status_ = ok
+				? (view.chinese_ ? QStringLiteral("✅ 连接成功") : QStringLiteral("✅ Connected"))
+				: (view.chinese_ ? QStringLiteral("❌ 目标离线：") : QStringLiteral("❌ Target offline: ")) + message;
+			emit view.customRelayChanged();
+		});
+	}));
+}
+
+void MistViewModel::applyCustomRelay() {
+	QSettings settings(QStringLiteral("PrologueStudio"), QStringLiteral("MIST"));
+	settings.setValue(QStringLiteral("customRelayUrl"), custom_relay_url_.trimmed());
+	const QString target = custom_relay_url_.trimmed().isEmpty() ? official_server_url_ : custom_relay_url_.trimmed();
+	custom_relay_state_ = -1;
+	custom_relay_status_ = custom_relay_url_.trimmed().isEmpty()
+		? (chinese_ ? QStringLiteral("已切回官方中继") : QStringLiteral("Official relay selected"))
+		: (chinese_ ? QStringLiteral("自定义中继已保存") : QStringLiteral("Custom relay saved"));
+	emit customRelayChanged();
+	createClient(target);
+	showToast(custom_relay_status_);
+}
+
+void MistViewModel::useOfficialRelay() {
+	custom_relay_url_.clear();
+	applyCustomRelay();
 }
 
 void MistViewModel::copyText(const QString& value) {

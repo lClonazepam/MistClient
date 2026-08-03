@@ -68,6 +68,9 @@ public:
 	void clear_local_session(const std::string& session_id = {});
 	void set_route_mode(ConnectionRouteMode mode);
 	ConnectionRouteMode route_mode() const;
+	void set_server_url(const std::string& server);
+	std::string server_url() const;
+	Json test_relay_server(const std::string& server = {});
 	TotpBinding totp_binding() const;
 	std::string totp_setup_uri() const;
 	bool confirm_totp_binding(const std::string& code);

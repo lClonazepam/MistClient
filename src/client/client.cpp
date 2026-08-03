@@ -45,7 +45,7 @@ namespace mist {
 namespace {
 
 #ifndef MIST_CLIENT_VERSION
-#define MIST_CLIENT_VERSION "0.6.5"
+#define MIST_CLIENT_VERSION "0.6.6"
 #endif
 
 constexpr const char* kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
@@ -185,6 +185,15 @@ std::optional<HttpEndpoint> parse_origin_endpoint(const std::string& origin) {
 	if (endpoint.port == 0) endpoint.port = endpoint.scheme == "https" ? 443 : 80;
 	if (endpoint.port <= 0 || endpoint.port > 65535) return std::nullopt;
 	return endpoint;
+}
+
+std::string normalize_server_url(std::string value) {
+	value = trim_copy(std::move(value));
+	if (value.empty()) throw std::runtime_error("server_url_empty");
+	if (value.find("://") == std::string::npos) value = "http://" + value;
+	auto endpoint = split_server_url(value);
+	if (!parse_origin_endpoint(endpoint.first)) throw std::runtime_error("invalid_server_url");
+	return endpoint.first + endpoint.second;
 }
 
 bool no_proxy_matches(const std::string& origin) {
@@ -690,6 +699,38 @@ void configure_http_client(httplib::Client& http, const std::string& origin) {
 #endif
 }
 
+Json post_json_request(const std::string& server, const std::string& path, const Json& body,
+	const std::string& auth_token, ConnectionRouteMode mode) {
+	const auto endpoint = split_server_url(server);
+	httplib::Headers headers;
+	if (!auth_token.empty()) headers.emplace("Authorization", "Bearer " + auth_token);
+	if (mode == ConnectionRouteMode::Tor) {
+		const auto response = http_request_via_tor(endpoint.first, endpoint.second + path, "POST", body.dump(), headers);
+		if (response.body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
+		Json parsed = Json::parse(response.body.empty() ? "{}" : response.body);
+		if (response.status < 200 || response.status >= 300) {
+			throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response.status)));
+		}
+		return parsed;
+	}
+	httplib::Client http(endpoint.first);
+	http.set_connection_timeout(5, 0);
+	http.set_read_timeout(10, 0);
+	http.set_write_timeout(10, 0);
+	configure_http_client(http, endpoint.first);
+	const auto response = http.Post(endpoint.second + path, headers, body.dump(), "application/json");
+	if (!response) {
+		log_android_request_failure(path, response.error());
+		throw std::runtime_error("request_failed:" + path + ":" + httplib::to_string(response.error()));
+	}
+	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
+	Json parsed = Json::parse(response->body.empty() ? "{}" : response->body);
+	if (response->status < 200 || response->status >= 300) {
+		throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response->status)));
+	}
+	return parsed;
+}
+
 std::string protect_secret(const std::string& value) {
 #ifdef _WIN32
 	DATA_BLOB input{static_cast<DWORD>(value.size()), reinterpret_cast<BYTE*>(const_cast<char*>(value.data()))};
@@ -817,7 +858,7 @@ TotpBinding load_or_create_totp_binding() {
 }
 
 Client::Client(std::string server, EventHandler on_event, ErrorHandler on_error)
-	: server_(std::move(server)),
+	: server_(normalize_server_url(std::move(server))),
 		auth_token_(load_or_create_client_auth()),
 		client_id_(client_id_from_auth(auth_token_)),
 		keypair_(createx25519keypair()),
@@ -882,39 +923,14 @@ void Client::stop() {
 }
 
 Json Client::post_json(const std::string& path, const Json& body) {
-	const auto endpoint = split_server_url(server_);
+	std::string server;
 	ConnectionRouteMode mode = ConnectionRouteMode::P2P;
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
+		server = server_;
 		mode = route_mode_;
 	}
-	if (mode == ConnectionRouteMode::Tor) {
-		const auto response = http_request_via_tor(endpoint.first, endpoint.second + path, "POST", body.dump(),
-			httplib::Headers{{"Authorization", "Bearer " + auth_token_}});
-		if (response.body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
-		Json parsed = Json::parse(response.body.empty() ? "{}" : response.body);
-		if (response.status < 200 || response.status >= 300) {
-			throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response.status)));
-		}
-		return parsed;
-	}
-	httplib::Client http(endpoint.first);
-	http.set_connection_timeout(5, 0);
-	http.set_read_timeout(10, 0);
-	http.set_write_timeout(10, 0);
-	configure_http_client(http, endpoint.first);
-	const auto response = http.Post(endpoint.second + path,
-		httplib::Headers{{"Authorization", "Bearer " + auth_token_}}, body.dump(), "application/json");
-	if (!response) {
-		log_android_request_failure(path, response.error());
-		throw std::runtime_error("request_failed:" + path + ":" + httplib::to_string(response.error()));
-	}
-	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
-	Json parsed = Json::parse(response->body.empty() ? "{}" : response->body);
-	if (response->status < 200 || response->status >= 300) {
-		throw std::runtime_error(parsed.value("error", "http_" + std::to_string(response->status)));
-	}
-	return parsed;
+	return post_json_request(server, path, body, auth_token_, mode);
 }
 
 void Client::refresh_identity(bool rotate) {
@@ -1411,6 +1427,58 @@ void Client::set_route_mode(ConnectionRouteMode mode) {
 ConnectionRouteMode Client::route_mode() const {
 	std::lock_guard<std::mutex> lock(mutex_);
 	return route_mode_;
+}
+
+void Client::set_server_url(const std::string& server) {
+	const std::string normalized = normalize_server_url(server);
+	std::vector<std::string> transfers;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (server_ == normalized) return;
+		server_ = normalized;
+		temp_id_.clear();
+		temp_expires_at_ = 0;
+		identity_step_ = -1;
+		identity_suffix_ = 0;
+		pending_offers_.clear();
+		sessions_.clear();
+		for (const auto& [id, values] : session_transfers_) {
+			transfers.insert(transfers.end(), values.begin(), values.end());
+		}
+		session_transfers_.clear();
+		update_notified_ = false;
+		stopped_ = false;
+	}
+	for (const auto& transfer : transfers) file_transfers_.cancel(transfer);
+}
+
+std::string Client::server_url() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	return server_;
+}
+
+Json Client::test_relay_server(const std::string& server) {
+	std::string target;
+	ConnectionRouteMode mode = ConnectionRouteMode::P2P;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		target = server.empty() ? server_ : normalize_server_url(server);
+		mode = route_mode_;
+	}
+	const auto key = randombytes(32);
+	const Json packet = encrypt_json(key, Json{
+		{"kind", "mist_relay_probe"},
+		{"version", 1},
+		{"client_id", client_id_},
+		{"nonce", randombase64url(18)},
+		{"created_at", systemtimems()}
+	});
+	return post_json_request(target, "/relay/handshake", Json{
+		{"client_id", client_id_},
+		{"client_version", MIST_CLIENT_VERSION},
+		{"client_platform", client_platform()},
+		{"packet", packet}
+	}, auth_token_, mode);
 }
 
 TotpBinding Client::totp_binding() const {

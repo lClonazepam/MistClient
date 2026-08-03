@@ -1,0 +1,16 @@
+services:
+  mist-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+    image: mist-relay:latest
+    restart: unless-stopped
+    env_file:
+      - mist-relay.env.example
+    ports:
+      - "${MIST_RELAY_PUBLIC_PORT:-18080}:18080"
+    volumes:
+      - mist-relay-data:/var/lib/mist-relay
+
+volumes:
+  mist-relay-data:

@@ -96,6 +96,10 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(int routeMode READ routeMode WRITE setRouteMode NOTIFY routeModeChanged)
 	Q_PROPERTY(QString routeModeLabel READ routeModeLabel NOTIFY routeModeChanged)
 	Q_PROPERTY(QString routeModeDescription READ routeModeDescription NOTIFY routeModeChanged)
+	Q_PROPERTY(QString customRelayUrl READ customRelayUrl WRITE setCustomRelayUrl NOTIFY customRelayChanged)
+	Q_PROPERTY(QString customRelayStatus READ customRelayStatus NOTIFY customRelayChanged)
+	Q_PROPERTY(int customRelayState READ customRelayState NOTIFY customRelayChanged)
+	Q_PROPERTY(bool customRelayTesting READ customRelayTesting NOTIFY customRelayChanged)
 	Q_PROPERTY(bool updateRequired READ updateRequired NOTIFY updateChanged)
 	Q_PROPERTY(double updateProgress READ updateProgress NOTIFY updateChanged)
 	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
@@ -141,6 +145,10 @@ public:
 	int routeMode() const { return route_mode_; }
 	QString routeModeLabel() const;
 	QString routeModeDescription() const;
+	QString customRelayUrl() const { return custom_relay_url_; }
+	QString customRelayStatus() const { return custom_relay_status_; }
+	int customRelayState() const { return custom_relay_state_; }
+	bool customRelayTesting() const { return custom_relay_testing_; }
 	bool updateRequired() const { return update_required_; }
 	double updateProgress() const { return update_progress_; }
 	QString latestVersion() const { return latest_version_; }
@@ -152,6 +160,7 @@ public:
 	void setChinese(bool value);
 	void setReducedMotion(bool value);
 	void setRouteMode(int value);
+	void setCustomRelayUrl(QString value);
 
 	Q_INVOKABLE void copyText(const QString& value);
 	Q_INVOKABLE void rotateIdentity();
@@ -177,6 +186,9 @@ public:
 	Q_INVOKABLE void openSystemProxySettings();
 	Q_INVOKABLE void openProxyGuide();
 	Q_INVOKABLE void openRouteModeGuide();
+	Q_INVOKABLE void testCustomRelay();
+	Q_INVOKABLE void applyCustomRelay();
+	Q_INVOKABLE void useOfficialRelay();
 
 signals:
 	void darkModeChanged();
@@ -200,6 +212,7 @@ signals:
 	void captureProtectedChanged();
 	void networkPrivacyChanged();
 	void routeModeChanged();
+	void customRelayChanged();
 	void updateChanged();
 
 private:
@@ -210,6 +223,8 @@ private:
 	void setStatus(QString value);
 	void showToast(QString value);
 	void runClient(std::function<void(mist::Client&)> task, bool toast_errors = true);
+	void createClient(const QString& server);
+	void resetConnectionState();
 	void updateCaptureProtection();
 	void applyCaptureProtection();
 	void updateNetworkPrivacyState();
@@ -251,6 +266,12 @@ private:
 	bool unproxied_run_confirmed_ = false;
 	int route_mode_ = 0;
 	bool client_started_ = false;
+	QString official_server_url_;
+	QString active_server_url_;
+	QString custom_relay_url_;
+	QString custom_relay_status_;
+	int custom_relay_state_ = -1;
+	bool custom_relay_testing_ = false;
 	QString network_privacy_status_;
 	bool update_required_ = false;
 	bool update_checking_ = false;

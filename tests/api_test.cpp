@@ -103,8 +103,18 @@ int main(int argc, char** argv) {
 		api.wait_until_ready();
 		const auto old_policy = api.post("/version/check", Json{{"client_version", "0.4.0"}});
 		require(old_policy.value("update_required", false), "minimum_version_not_enforced");
-		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.6.5"}});
+		const auto current_policy = api.post("/version/check", Json{{"client_version", "0.6.6"}});
 		require(!current_policy.value("update_required", true), "current_version_rejected");
+
+		const std::string probe_id = api.add_client();
+		const auto probe_packet = mist::encrypt_json(mist::randombytes(32), Json{
+			{"kind", "mist_relay_probe"}, {"nonce", mist::randombase64url(18)}
+		});
+		const auto probe_result = api.post("/relay/handshake", Json{
+			{"client_id", probe_id}, {"packet", probe_packet}, {"client_version", "0.6.6"}
+		});
+		require(probe_result.value("ok", false), "relay_handshake_failed");
+		api.post("/relay/handshake", Json{{"client_id", probe_id}, {"packet", Json{{"alg", "none"}}}}, 422);
 
 		const std::string alice_id = api.add_client();
 		const std::string bob_id = api.add_client();
@@ -118,16 +128,16 @@ int main(int argc, char** argv) {
 		const std::string bob_temp_id = mist::totp_identity(bob_totp, current_seconds);
 		api.post("/identity/refresh", Json{
 			{"client_id", "m_" + std::string(64, '0')}, {"public_key", public_key(alice_pair)},
-			{"temp_id", alice_temp_id}, {"client_version", "0.6.5"}
+			{"temp_id", alice_temp_id}, {"client_version", "0.6.6"}
 		}, 401);
 
 		const auto alice_identity = api.post("/identity/refresh", Json{
 			{"client_id", alice_id}, {"public_key", public_key(alice_pair)},
-				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.6.5"}
+				{"temp_id", alice_temp_id}, {"rotate", true}, {"client_version", "0.6.6"}
 		});
 		const auto bob_identity = api.post("/identity/refresh", Json{
 			{"client_id", bob_id}, {"public_key", public_key(bob_pair)},
-				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.6.5"}
+				{"temp_id", bob_temp_id}, {"rotate", true}, {"client_version", "0.6.6"}
 		});
 		require(alice_identity["identity"]["temp_id"] == alice_temp_id, "alice_identity_failed");
 
@@ -264,11 +274,11 @@ int main(int argc, char** argv) {
 		auto frank_totp = mist::create_totp_binding();
 		const auto eve_identity = api.post("/identity/refresh", Json{
 			{"client_id", eve_id}, {"public_key", public_key(eve_pair)},
-			{"temp_id", mist::totp_identity(eve_totp, current_seconds)}, {"client_version", "0.6.5"}
+			{"temp_id", mist::totp_identity(eve_totp, current_seconds)}, {"client_version", "0.6.6"}
 		});
 		const auto frank_identity = api.post("/identity/refresh", Json{
 			{"client_id", frank_id}, {"public_key", public_key(frank_pair)},
-			{"temp_id", mist::totp_identity(frank_totp, current_seconds)}, {"client_version", "0.6.5"}
+			{"temp_id", mist::totp_identity(frank_totp, current_seconds)}, {"client_version", "0.6.6"}
 		});
 		const auto one_shot_direction_session = api.post("/session/create", Json{
 			{"client_id", eve_id}, {"target_temp_id", frank_identity["identity"]["temp_id"]},
@@ -305,11 +315,11 @@ int main(int argc, char** argv) {
 		auto dave_totp = mist::create_totp_binding();
 		const auto charlie_identity = api.post("/identity/refresh", Json{
 			{"client_id", charlie_id}, {"public_key", public_key(charlie_pair)},
-			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.6.5"}
+			{"temp_id", mist::totp_identity(charlie_totp, current_seconds)}, {"client_version", "0.6.6"}
 		});
 		const auto dave_identity = api.post("/identity/refresh", Json{
 			{"client_id", dave_id}, {"public_key", public_key(dave_pair)},
-			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.6.5"}
+			{"temp_id", mist::totp_identity(dave_totp, current_seconds)}, {"client_version", "0.6.6"}
 		});
 		const auto update_session = api.post("/session/create", Json{
 			{"client_id", charlie_id}, {"target_temp_id", dave_identity["identity"]["temp_id"]},

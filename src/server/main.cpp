@@ -28,7 +28,7 @@ using mist::Json;
 namespace {
 
 #ifndef MIST_SERVER_VERSION
-#define MIST_SERVER_VERSION "0.6.5"
+#define MIST_SERVER_VERSION "0.6.6"
 #endif
 
 using Clock = std::chrono::steady_clock;
@@ -220,6 +220,22 @@ bool valid_envelope(const Json& envelope) {
 		envelope.contains("ciphertext") && envelope["ciphertext"].is_string() &&
 		envelope.contains("tag") && envelope["tag"].is_string() &&
 		envelope.dump().size() <= config.max_payload_bytes;
+}
+
+Json relay_handshake(const Json& body) {
+	if (body.value("client_id", "").empty()) throw std::runtime_error("client_id_required");
+	const Json packet = body.value("packet", Json::object());
+	if (!valid_envelope(packet)) throw std::runtime_error("invalid_probe_packet");
+	return Json{
+		{"ok", true},
+		{"type", "relay_handshake"},
+		{"server_version", MIST_SERVER_VERSION},
+		{"relay", Json{
+			{"mode", "custom"},
+			{"file_relay", true},
+			{"session_relay", true}
+		}}
+	};
 }
 
 std::vector<int> version_parts(const std::string& version) {
@@ -1139,6 +1155,7 @@ int main(int argc, char** argv) {
 
 		post(server, "/identity/refresh", refresh_identity);
 		post(server, "/version/check", version_policy, false);
+		post(server, "/relay/handshake", relay_handshake, true, 60);
 		update_download(server, "/updates/windows", config.windows_update_file,
 			"application/vnd.microsoft.portable-executable");
 		update_download(server, "/updates/linux", config.linux_update_file,

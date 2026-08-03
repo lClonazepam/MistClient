@@ -1344,6 +1344,114 @@ ApplicationWindow {
                                     text: mist.chinese ? "学习不同模式的区别" : "Learn the differences"
                                     onClicked: mist.openRouteModeGuide()
                                 }
+                                Item { width: 1; height: 28 }
+                                Text {
+                                    text: mist.chinese ? "自定义中继服务器" : "Custom Relay URL"
+                                    color: app.textPrimary
+                                    font.pixelSize: 18
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    width: parent.width
+                                    topPadding: 8
+                                    bottomPadding: 14
+                                    text: mist.chinese
+                                        ? "输入你自己的 MIST 中继服务器地址，例如 203.0.113.10:18080 或 https://relay.example.com/mist-api。留空则使用官方服务器。"
+                                        : "Enter your own MIST relay server, for example 203.0.113.10:18080 or https://relay.example.com/mist-api. Leave it blank to use the official relay."
+                                    color: app.textSecondary
+                                    font.pixelSize: 13
+                                    wrapMode: Text.WordWrap
+                                }
+                                TextField {
+                                    id: customRelayInput
+                                    width: parent.width
+                                    text: mist.customRelayUrl
+                                    placeholderText: mist.chinese ? "中继服务器地址（IP:端口）" : "Custom Relay URL (IP:port)"
+                                    color: app.textPrimary
+                                    placeholderTextColor: app.textSecondary
+                                    selectByMouse: true
+                                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
+                                    onEditingFinished: mist.customRelayUrl = text
+                                    background: Rectangle {
+                                        radius: 8
+                                        color: mist.darkMode ? "#101417" : "#ffffff"
+                                        border.width: 1
+                                        border.color: customRelayInput.activeFocus ? app.accent : app.borderColor
+                                    }
+                                }
+                                Rectangle {
+                                    width: parent.width
+                                    height: customRelayColumn.implicitHeight + 28
+                                    radius: 8
+                                    color: mist.darkMode ? "#151b1f" : "#ffffff"
+                                    border.width: 1
+                                    border.color: mist.customRelayState === 1 ? app.success : (mist.customRelayState === 0 ? app.danger : app.borderColor)
+                                    Column {
+                                        id: customRelayColumn
+                                        x: 18
+                                        y: 14
+                                        width: parent.width - 36
+                                        spacing: 12
+                                        Row {
+                                            width: parent.width
+                                            spacing: 10
+                                            Rectangle {
+                                                width: 10
+                                                height: 10
+                                                radius: 5
+                                                y: 5
+                                                color: mist.customRelayState === 1 ? app.success : (mist.customRelayState === 0 ? app.danger : app.warning)
+                                            }
+                                            Text {
+                                                width: parent.width - 20
+                                                text: mist.customRelayStatus
+                                                color: app.textPrimary
+                                                font.pixelSize: 14
+                                                font.weight: Font.Medium
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: mist.chinese
+                                                ? "⚠️ 连接自定义中继将向目标服务器暴露你的真实公网 IP。如果你很在意匿名性，请确保也在本机启动全局代理，或与对方处于同一 VPN/内网下。"
+                                                : "⚠️ Connecting to a custom relay exposes your real public IP to that server. If anonymity matters, run a global proxy locally or stay on the same VPN/LAN as the other party."
+                                            color: app.warning
+                                            font.pixelSize: 12
+                                            lineHeight: 1.35
+                                            wrapMode: Text.WordWrap
+                                        }
+                                        Flow {
+                                            width: parent.width
+                                            spacing: 10
+                                            MistButton {
+                                                text: mist.customRelayTesting
+                                                    ? (mist.chinese ? "测试中" : "Testing")
+                                                    : (mist.chinese ? "测试连接" : "Test")
+                                                enabled: !mist.customRelayTesting
+                                                onClicked: {
+                                                    mist.customRelayUrl = customRelayInput.text
+                                                    mist.testCustomRelay()
+                                                }
+                                            }
+                                            MistButton {
+                                                primary: true
+                                                text: mist.chinese ? "保存并连接" : "Save and connect"
+                                                onClicked: {
+                                                    mist.customRelayUrl = customRelayInput.text
+                                                    mist.applyCustomRelay()
+                                                }
+                                            }
+                                            MistButton {
+                                                text: mist.chinese ? "使用官方中继" : "Use official relay"
+                                                onClicked: {
+                                                    customRelayInput.text = ""
+                                                    mist.useOfficialRelay()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Item { width: 1; height: 36 }
                                 Text {
                                     text: mist.chinese ? "代理 / VPN" : "Proxy / VPN"

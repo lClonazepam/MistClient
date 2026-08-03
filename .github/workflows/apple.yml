@@ -35,7 +35,7 @@ jobs:
         env:
           QT_MACOS_ROOT: ${{ runner.temp }}/Qt/6.10.2/macos
           OPENSSL_ROOT_DIR: /opt/homebrew/opt/openssl@3
-          MIST_VERSION: 0.6.5
+          MIST_VERSION: 0.6.6
         run: |
           if [ ! -d "$QT_MACOS_ROOT" ]; then
             export QT_MACOS_ROOT="$(find "$RUNNER_TEMP/Qt/6.10.2" -maxdepth 1 -type d -name 'clang_64' -print -quit)"
@@ -47,7 +47,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MIST-macOS-${{ matrix.flavor }}-0.6.5
+          name: MIST-macOS-${{ matrix.flavor }}-0.6.6
           path: |
             ${{ runner.temp }}/release/*.zip
             ${{ runner.temp }}/release/*.sha256
@@ -88,7 +88,7 @@ jobs:
           QT_IOS_ROOT: ${{ runner.temp }}/Qt/6.10.2/ios
           QT_HOST_PATH: ${{ runner.temp }}/Qt/6.10.2/macos
           OPENSSL_ROOT_DIR: ${{ runner.temp }}/openssl-ios-sim
-          MIST_VERSION: 0.6.5
+          MIST_VERSION: 0.6.6
           MIST_IOS_SDK: iphonesimulator
           MIST_IOS_ARCHS: arm64
           MIST_IOS_CODE_SIGNING_ALLOWED: "NO"
@@ -101,7 +101,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MIST-iOS-simulator-${{ matrix.flavor }}-0.6.5
+          name: MIST-iOS-simulator-${{ matrix.flavor }}-0.6.6
           path: |
             ${{ runner.temp }}/release/*.zip
             ${{ runner.temp }}/release/*.sha256
