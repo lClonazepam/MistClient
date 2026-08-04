@@ -102,6 +102,7 @@ class MistViewModel final : public QObject {
 	Q_PROPERTY(bool customRelayTesting READ customRelayTesting NOTIFY customRelayChanged)
 	Q_PROPERTY(bool updateRequired READ updateRequired NOTIFY updateChanged)
 	Q_PROPERTY(double updateProgress READ updateProgress NOTIFY updateChanged)
+	Q_PROPERTY(QString currentVersion READ currentVersion CONSTANT)
 	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
 	Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
 	Q_PROPERTY(bool updateChecking READ updateChecking NOTIFY updateChanged)
@@ -151,6 +152,7 @@ public:
 	bool customRelayTesting() const { return custom_relay_testing_; }
 	bool updateRequired() const { return update_required_; }
 	double updateProgress() const { return update_progress_; }
+	QString currentVersion() const;
 	QString latestVersion() const { return latest_version_; }
 	QString updateStatus() const { return update_status_; }
 	bool updateChecking() const { return update_checking_; }

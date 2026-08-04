@@ -38,6 +38,10 @@
 #include <QtCore/qcoreapplication_platform.h>
 #endif
 
+#ifndef MIST_CLIENT_VERSION
+#define MIST_CLIENT_VERSION "dev"
+#endif
+
 namespace {
 
 constexpr auto kUpdatePublicKey = "+JzZ+90h3g8N6D2KZhyAxqHzVuf2zngMQ2uYViyxhrQ=";
@@ -713,6 +717,10 @@ void MistViewModel::setComposeBurn(bool enabled) {
 	updateCaptureProtection();
 }
 
+QString MistViewModel::currentVersion() const {
+	return QString::fromUtf8(MIST_CLIENT_VERSION);
+}
+
 void MistViewModel::checkForUpdate() {
 	if (!client_ || update_checking_) return;
 	update_checking_ = true;
@@ -737,9 +745,12 @@ void MistViewModel::checkForUpdate() {
 				view.showToast(friendlyError(message, view.chinese_));
 				return;
 			}
+			view.latest_version_ = QString::fromStdString(policy.value("latest_version", ""));
+			if (view.latest_version_.isEmpty()) {
+				view.latest_version_ = view.currentVersion();
+			}
 			if (policy.value("update_required", false) || policy.value("update_available", false)) {
 				view.update_required_ = true;
-				view.latest_version_ = QString::fromStdString(policy.value("latest_version", ""));
 				view.update_url_ = QString::fromStdString(policy.value("update_url", ""));
 				view.update_sha256_ = QString::fromStdString(policy.value("update_sha256", ""));
 				view.update_signature_ = QString::fromStdString(policy.value("update_signature", ""));

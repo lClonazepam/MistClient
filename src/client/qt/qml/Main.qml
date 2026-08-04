@@ -1295,12 +1295,28 @@ ApplicationWindow {
                                     reducedMotion: mist.reducedMotion
                                     onToggled: function(value) { mist.reducedMotion = value }
                                 }
-                                MistButton {
-                                    text: mist.updateChecking
-                                        ? (mist.chinese ? "正在检查版本" : "Checking...")
-                                        : (mist.chinese ? "检查版本" : "Check version")
-                                    enabled: !mist.updateChecking
-                                    onClicked: mist.checkForUpdate()
+                                RowLayout {
+                                    width: parent.width
+                                    spacing: 14
+                                    MistButton {
+                                        Layout.preferredWidth: 132
+                                        text: mist.updateChecking
+                                            ? (mist.chinese ? "正在检查版本" : "Checking...")
+                                            : (mist.chinese ? "检查版本" : "Check version")
+                                        enabled: !mist.updateChecking
+                                        onClicked: mist.checkForUpdate()
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        text: mist.chinese
+                                            ? ("当前版本 " + mist.currentVersion + " · 最新版本 " + (mist.latestVersion.length > 0 ? mist.latestVersion : "未检查"))
+                                            : ("Current " + mist.currentVersion + " · Latest " + (mist.latestVersion.length > 0 ? mist.latestVersion : "not checked"))
+                                        color: app.textSecondary
+                                        font.pixelSize: 13
+                                        wrapMode: Text.WordWrap
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
                                 }
                                 Item { width: 1; height: 36 }
                                 Text {
@@ -1318,29 +1334,36 @@ ApplicationWindow {
                                     font.pixelSize: 13
                                     wrapMode: Text.WordWrap
                                 }
-                                RowLayout {
+                                GridLayout {
                                     width: parent.width
-                                    spacing: 8
+                                    columns: width < 560 ? 1 : 3
+                                    columnSpacing: 10
+                                    rowSpacing: 10
                                     MistButton {
                                         Layout.fillWidth: true
+                                        Layout.preferredHeight: 44
                                         text: mist.chinese ? "P2P连接" : "P2P"
                                         primary: mist.routeMode === 0
                                         onClicked: mist.routeMode = 0
                                     }
                                     MistButton {
                                         Layout.fillWidth: true
+                                        Layout.preferredHeight: 44
                                         text: mist.chinese ? "中继连接" : "Relay"
                                         primary: mist.routeMode === 1
                                         onClicked: mist.routeMode = 1
                                     }
                                     MistButton {
                                         Layout.fillWidth: true
+                                        Layout.preferredHeight: 44
                                         text: mist.chinese ? "经过Tor路由" : "Tor"
                                         primary: mist.routeMode === 2
                                         onClicked: mist.routeMode = 2
                                     }
                                 }
+                                Item { width: 1; height: 10 }
                                 MistButton {
+                                    width: Math.min(parent.width, 220)
                                     text: mist.chinese ? "学习不同模式的区别" : "Learn the differences"
                                     onClicked: mist.openRouteModeGuide()
                                 }
