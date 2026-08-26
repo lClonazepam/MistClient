@@ -109,13 +109,26 @@ std::string totpcode(const std::string& secret_base32, std::int64_t unix_seconds
 
 bool verify_totp_code(const std::string& secret_base32, const std::string& code,
 	std::int64_t unix_seconds, int window) {
-	if (code.size() != 6 || !std::all_of(code.begin(), code.end(), [](unsigned char ch) { return std::isdigit(ch); })) {
+	std::string normalized;
+	normalized.reserve(code.size());
+	for (const unsigned char ch : code) {
+		if (std::isdigit(ch)) {
+			normalized.push_back(static_cast<char>(ch));
+		}
+		else if (std::isspace(ch) || ch == '-') {
+			continue;
+		}
+		else {
+			return false;
+		}
+	}
+	if (normalized.size() != 6 || window < 0) {
 		return false;
 	}
 	for (int offset = -window; offset <= window; ++offset) {
 		const std::string expected = totpcode(secret_base32, unix_seconds + offset * 30);
-		if (expected.size() == code.size() &&
-			CRYPTO_memcmp(expected.data(), code.data(), code.size()) == 0) return true;
+		if (expected.size() == normalized.size() &&
+			CRYPTO_memcmp(expected.data(), normalized.data(), normalized.size()) == 0) return true;
 	}
 	return false;
 }

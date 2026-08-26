@@ -23,6 +23,10 @@ int main() {
 		const auto code = mist::totpcode(secret, 1234567890);
 		require(code.size() == 6, "six_digit_code_required");
 		require(mist::verify_totp_code(secret, code, 1234567890), "totp_verify_failed");
+		require(mist::verify_totp_code(secret, code.substr(0, 3) + "-" + code.substr(3), 1234567890),
+			"totp_formatted_verify_failed");
+		require(mist::verify_totp_code(secret, code, 1234567890 + 60, 2), "totp_binding_window_failed");
+		require(!mist::verify_totp_code(secret, code, 1234567890 + 90, 2), "totp_far_window_accepted");
 		require(mist::validtotpidentity(mist::totp_identity(binding, 1234567890)), "identity_format_failed");
 		require(mist::totp_identity(binding, 1234567890, 'g') == "MIST-AB7K-005924-G",
 			"rotating_identity_format_failed");

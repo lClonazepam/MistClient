@@ -18,6 +18,10 @@
 #include <sys/stat.h>
 #endif
 
+#ifdef __ANDROID__
+#include <unistd.h>
+#endif
+
 namespace mist {
 namespace {
 
@@ -76,6 +80,25 @@ std::int64_t systemtimems() {
 std::int64_t systemtimeseconds() {
 	return std::chrono::duration_cast<std::chrono::seconds>(
 		std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void configure_http_client(httplib::Client& http, const std::string& origin) {
+#ifdef __ANDROID__
+	if (origin.rfind("https://", 0) != 0) return;
+	static constexpr const char* kAndroidCaDirs[] = {
+		"/apex/com.android.conscrypt/cacerts",
+		"/system/etc/security/cacerts"
+	};
+	for (const char* dir : kAndroidCaDirs) {
+		if (access(dir, R_OK) == 0) {
+			http.set_ca_cert_path(std::string{}, dir);
+			return;
+		}
+	}
+#else
+	(void)http;
+	(void)origin;
+#endif
 }
 
 std::string protect_secret(const std::string& value) {
@@ -237,9 +260,10 @@ Json Client::post_json(const std::string& path, const Json& body) {
 	http.set_connection_timeout(5, 0);
 	http.set_read_timeout(10, 0);
 	http.set_write_timeout(10, 0);
+	configure_http_client(http, endpoint.first);
 	const auto response = http.Post(endpoint.second + path,
 		httplib::Headers{{"Authorization", "Bearer " + auth_token_}}, body.dump(), "application/json");
-	if (!response) throw std::runtime_error("request_failed:" + path);
+	if (!response) throw std::runtime_error("request_failed:" + path + ":" + httplib::to_string(response.error()));
 	if (response->body.size() > 4 * 1024 * 1024) throw std::runtime_error("response_too_large");
 	Json parsed = Json::parse(response->body.empty() ? "{}" : response->body);
 	if (response->status < 200 || response->status >= 300) {
@@ -528,7 +552,7 @@ bool Client::confirm_totp_binding(const std::string& code) {
 		std::lock_guard<std::mutex> lock(mutex_);
 		binding = totp_binding_;
 	}
-	if (!verify_totp_code(binding.secret_base32, code, systemtimeseconds())) return false;
+	if (!verify_totp_code(binding.secret_base32, code, systemtimeseconds(), 2)) return false;
 	binding.confirmed = true;
 	save_totp_binding(binding);
 	{
@@ -536,8 +560,13 @@ bool Client::confirm_totp_binding(const std::string& code) {
 		totp_binding_ = binding;
 	}
 	stopped_ = false;
-	refresh_identity(true);
 	emit_event(Json{{"type", "totp_confirmed"}, {"prefix", binding.prefix}});
+	try {
+		refresh_identity(true);
+	}
+	catch (const std::exception& error) {
+		emit_error(error.what());
+	}
 	return true;
 }
 

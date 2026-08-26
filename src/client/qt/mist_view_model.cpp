@@ -80,6 +80,10 @@ QString formatBytes(std::uint64_t bytes) {
 }
 
 QString friendlyError(const QString& error, bool chinese) {
+	if (error.startsWith(QStringLiteral("request_failed:"))) {
+		return chinese ? QStringLiteral("无法连接 MIST 服务器，请检查网络或稍后重试")
+			: QStringLiteral("Cannot reach the MIST server. Check the network and try again.");
+	}
 	if (error == QStringLiteral("one_time_key_used")) {
 		return chinese ? QStringLiteral("该密钥已被使用") : QStringLiteral("This key has already been used");
 	}
@@ -206,7 +210,7 @@ MistViewModel::MistViewModel(QString server, QObject* parent)
 				const QString message = QString::fromStdString(error);
 				QMetaObject::invokeMethod(this, [this, message] {
 					setStatus(chinese_ ? QStringLiteral("连接暂时不可用") : QStringLiteral("Connection unavailable"));
-					showToast(message);
+					showToast(friendlyError(message, chinese_));
 				}, Qt::QueuedConnection);
 			});
 		bound_ = client_->totp_binding().confirmed;
@@ -233,6 +237,10 @@ QString MistViewModel::totpSecret() const {
 
 QString MistViewModel::totpUri() const {
 	return client_ ? QString::fromStdString(client_->totp_setup_uri()) : QString{};
+}
+
+QString MistViewModel::totpQrSource() const {
+	return QStringLiteral("image://qr/setup/%1").arg(totp_revision_);
 }
 
 void MistViewModel::setDarkMode(bool value) {
@@ -619,16 +627,41 @@ void MistViewModel::emergencyStop() {
 }
 
 void MistViewModel::confirmTotp(const QString& code) {
-	if (!client_ || code.trimmed().size() != 6) return;
+	if (!client_) return;
+	QString value;
+	for (const QChar ch : code.trimmed()) {
+		if (ch.isSpace() || ch == QLatin1Char('-')) continue;
+		const int digit = ch.digitValue();
+		if (digit >= 0 && digit <= 9) {
+			value.append(QChar(QLatin1Char(static_cast<char>('0' + digit))));
+			continue;
+		}
+		showToast(chinese_ ? QStringLiteral("请输入 6 位验证码") : QStringLiteral("Enter a 6-digit code"));
+		return;
+	}
+	if (value.size() != 6) {
+		showToast(chinese_ ? QStringLiteral("请输入 6 位验证码") : QStringLiteral("Enter a 6-digit code"));
+		return;
+	}
 	setBusy(true);
 	const auto client = client_;
 	QPointer<MistViewModel> guard(this);
-	const QString value = code.trimmed();
 	futures_.addFuture(QtConcurrent::run([client, guard, value] {
-		const bool ok = client->confirm_totp_binding(value.toStdString());
-		if (guard) QMetaObject::invokeMethod(guard, [guard, ok] {
+		bool ok = false;
+		QString error;
+		try {
+			ok = client->confirm_totp_binding(value.toStdString());
+		}
+		catch (const std::exception& exception) {
+			error = QString::fromUtf8(exception.what());
+		}
+		if (guard) QMetaObject::invokeMethod(guard, [guard, ok, error] {
 			if (!guard) return;
 			guard->setBusy(false);
+			if (!error.isEmpty()) {
+				guard->showToast(friendlyError(error, guard->chinese_));
+				return;
+			}
 			if (!ok) {
 				guard->showToast(guard->chinese_ ? QStringLiteral("验证码不正确") : QStringLiteral("Incorrect code"));
 				return;
@@ -642,11 +675,6 @@ void MistViewModel::confirmTotp(const QString& code) {
 
 void MistViewModel::resetTotp() {
 	runClient([](mist::Client& client) { client.reset_totp_binding(); });
-	bound_ = false;
-	live_id_.clear();
-	emit boundChanged();
-	emit identityChanged();
-	emit onlineChanged();
 }
 
 void MistViewModel::handleEvent(const mist::Json& event) {
@@ -662,6 +690,7 @@ void MistViewModel::handleEvent(const mist::Json& event) {
 		refreshIdentity();
 	}
 	else if (type == "totp_binding_required") {
+		++totp_revision_;
 		bound_ = false;
 		live_id_.clear();
 		emit boundChanged();

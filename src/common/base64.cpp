@@ -71,5 +71,4 @@ std::string base64url_encode(const std::vector<std::uint8_t>& bytes) {
 	}
 	return out;
 }
-
 }
