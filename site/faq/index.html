@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d12">
+  <title data-i18n="page.faq.title">FAQ | MIST</title>
+  <link rel="icon" href="/assets/mist-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/redesign.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body class="theme-dark mist-redesign">
+  <header class="site-header" data-elevate>
+    <a class="brand" href="/"><img src="/assets/mist-logo.png" alt="" width="42" height="42"><span>MIST</span></a>
+    <nav class="nav-links" aria-label="主导航"><a href="/download/" data-i18n="nav.download">下载</a><a href="/docs/" data-i18n="nav.docs">文档</a><a href="/security/" data-i18n="nav.security">安全</a><a href="/faq/">FAQ</a></nav>
+    <div class="header-actions"><button class="icon-button" type="button" data-theme-toggle aria-label="切换主题"><span class="sun-icon" aria-hidden="true"></span></button><button class="button language-button" type="button" data-lang-toggle aria-label="Switch language"><span data-lang-label>EN</span></button><a class="button button-primary" href="/web-send/" data-i18n="nav.webSend">网页发送</a></div>
+  </header>
+  <main class="page-main">
+    <section class="page-title reveal">
+      <div>
+        <p class="eyebrow" data-i18n="page.faq.eyebrow">FAQ</p>
+        <h1 data-i18n="page.faq.h1">边界写在问题前面。</h1>
+      </div>
+    </section>
+    <section class="content-grid two-col">
+      <article class="faq-item reveal"><h2 data-i18n="page.faq.q1">网页端可以做什么？</h2><p data-i18n="page.faq.a1">网页端用于发送少量内容。接收、历史、身份更新和完整通信体验放在客户端。</p></article>
+      <article class="faq-item reveal"><h2 data-i18n="page.faq.q2">便利模式安全吗？</h2><p data-i18n="page.faq.a2">便利模式默认关闭。它适合低摩擦场景，强度取决于一次性密钥的随机性。</p></article>
+      <article class="faq-item reveal"><h2 data-i18n="page.faq.q3">服务端会看到内容吗？</h2><p data-i18n="page.faq.a3">中继处理密文信封。正式服务端按端到端加密路径运行，明文内容由端侧处理。</p></article>
+      <article class="faq-item reveal"><h2 data-i18n="page.faq.q4">为什么限制 500 字和 1 MB 文件？</h2><p data-i18n="page.faq.a4">网页入口适合轻量传递。容量限制让它保持明确、短暂、易清理。</p></article>
+    </section>
+  </main>
+  <footer class="site-footer"><div><img src="/assets/prologue-studio.jpg" alt="Prologue Studio" width="72" height="72"><span>Prologue Studio</span></div><a class="footer-link" href="/" data-i18n="footer.back">返回首页</a></footer>
+</body>
+</html>

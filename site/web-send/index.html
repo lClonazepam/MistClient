@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta http-equiv="Cache-Control" content="no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta name="theme-color" content="#080d12">
+  <title data-i18n="title">网页发送 | MIST</title>
+  <link rel="icon" href="/assets/mist-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/redesign.css">
+  <script type="module" src="/web-send/web-send.js"></script>
+</head>
+<body class="theme-dark mist-redesign">
+  <main class="page-main send-page">
+    <div class="send-topbar">
+      <a class="brand" href="/" aria-label="返回 MIST 首页"><img src="/assets/mist-logo.png" alt="" width="42" height="42"><span>MIST Web Send</span></a>
+      <button class="button language-button" type="button" data-lang-toggle aria-label="Switch language"><span data-lang-label>EN</span></button>
+    </div>
+
+    <section class="done-state hidden" data-done-state>
+      <p class="eyebrow" data-i18n="done.eyebrow">TERMINAL</p>
+      <h1 data-i18n="done.h1">本次网页发送已结束。</h1>
+      <p data-i18n="done.copy">浏览器回到干净入口。新的发送会重新生成本次状态。</p>
+      <a class="button button-primary" href="/web-send/" data-i18n="done.action">重新打开发送页</a>
+    </section>
+
+    <section class="page-title" data-send-title>
+      <div>
+        <p class="eyebrow">WEB SEND</p>
+        <h1 data-i18n="intro.h1">地址、载荷、完成清理。</h1>
+      </div>
+      <p data-i18n="intro.copy">一次输入当前 Live ID 或一次性密钥，发送最多 500 字文本，或一个 1 MB 以内的白名单文件。</p>
+    </section>
+
+    <section class="send-layout" data-send-layout>
+      <form class="send-panel" data-send-form autocomplete="off">
+        <div class="mode-tabs" role="tablist" aria-label="发送模式">
+          <button class="active" type="button" data-mode="strict" data-i18n="form.strict">严格模式</button>
+          <button type="button" data-mode="convenience" data-i18n="form.convenience">便利模式</button>
+        </div>
+
+        <div class="form-field" data-strict-field>
+          <label for="live-id" data-i18n="form.liveId">对方当前 Live ID</label>
+          <input id="live-id" name="liveId" inputmode="text" maxlength="128" placeholder="MIST-...." spellcheck="false">
+        </div>
+
+        <div class="form-field hidden" data-convenience-field>
+          <label for="one-time-key" data-i18n="form.key">一次性密钥</label>
+          <input id="one-time-key" name="oneTimeKey" inputmode="text" maxlength="96" data-i18n-placeholder="form.keyPlaceholder" placeholder="32 字节 Base64 或 64 位 Hex" spellcheck="false">
+        </div>
+
+        <div class="risk-box" data-risk-box data-i18n="form.risk">便利模式适合低摩擦场景，密钥建议来自接收方线下提供的一次性随机值。</div>
+
+        <div class="form-field">
+          <label for="message" data-i18n="form.message">文本内容</label>
+          <textarea id="message" name="message" maxlength="500" data-i18n-placeholder="form.messagePlaceholder" placeholder="最多 500 字符"></textarea>
+          <span class="counter"><b data-counter>0</b>/500</span>
+        </div>
+
+        <div class="form-field">
+          <label for="file" data-i18n="form.file">或选择一个白名单文件</label>
+          <input id="file" name="file" type="file" accept=".jpg,.jpeg,.png,.txt,.docx,.doc,.ppt">
+          <span class="file-rules" data-i18n="form.fileRules">jpg/png/txt/docx/doc/ppt，最大 1 MB。文本和文件二选一。</span>
+        </div>
+
+        <label class="check-line">
+          <input type="checkbox" name="burnAfterRead" checked>
+          <span data-i18n="form.burn">向接收端请求阅后清理。</span>
+        </label>
+
+        <label class="check-line">
+          <input type="checkbox" name="disableCopy" checked>
+          <span data-i18n="form.copy">向接收端请求隐藏复制动作。</span>
+        </label>
+
+        <div class="status-box" data-status role="status" aria-live="polite"></div>
+
+        <div class="form-actions">
+          <button class="button button-primary button-large" type="submit" data-i18n="form.submit">发送并清理</button>
+          <button class="secondary-action" type="button" data-panic data-i18n="form.panic">立即清理</button>
+        </div>
+      </form>
+
+      <aside class="side-note">
+        <p class="eyebrow" data-i18n="side.eyebrow">BOUNDARY</p>
+        <h2 data-i18n="side.h2">网页端保持一个动作。</h2>
+        <ul class="security-list">
+          <li data-i18n="side.one">发送少量文本或文件</li>
+          <li data-i18n="side.two">提交后进入终止页</li>
+          <li data-i18n="side.three">接收与历史交给客户端</li>
+          <li data-i18n="side.four">Live ID 更新交给客户端</li>
+        </ul>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

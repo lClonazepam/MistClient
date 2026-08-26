@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d12">
+  <title data-i18n="page.security.title">安全 | MIST</title>
+  <link rel="icon" href="/assets/mist-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/redesign.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body class="theme-dark mist-redesign">
+  <header class="site-header" data-elevate>
+    <a class="brand" href="/"><img src="/assets/mist-logo.png" alt="" width="42" height="42"><span>MIST</span></a>
+    <nav class="nav-links" aria-label="主导航"><a href="/download/" data-i18n="nav.download">下载</a><a href="/docs/" data-i18n="nav.docs">文档</a><a href="/security/" data-i18n="nav.security">安全</a><a href="/faq/">FAQ</a></nav>
+    <div class="header-actions"><button class="icon-button" type="button" data-theme-toggle aria-label="切换主题"><span class="sun-icon" aria-hidden="true"></span></button><button class="button language-button" type="button" data-lang-toggle aria-label="Switch language"><span data-lang-label>EN</span></button><a class="button button-primary" href="/web-send/" data-i18n="nav.webSend">网页发送</a></div>
+  </header>
+  <main class="page-main">
+    <section class="page-title reveal">
+      <div>
+        <p class="eyebrow" data-i18n="page.security.eyebrow">SECURITY</p>
+        <h1 data-i18n="page.security.h1">威胁模型先于功能边界。</h1>
+      </div>
+      <p data-i18n="page.security.copy">门户、网页发送和中继服务都围绕同一原则：少暴露、短存在、可清理。</p>
+    </section>
+    <section class="content-grid">
+      <article class="doc-card reveal"><h2 data-i18n="page.security.oneTitle">服务端妥协</h2><p data-i18n="page.security.oneCopy">最高优先级风险。中继层只允许短暂路由材料存在于内存，消息内容、密钥和长期身份留在端侧。</p></article>
+      <article class="doc-card reveal"><h2 data-i18n="page.security.twoTitle">网页注入</h2><p data-i18n="page.security.twoCopy">/web-send 使用 no-store 响应头和一次性内存状态，发送完成后进入终止页面。</p></article>
+      <article class="doc-card reveal"><h2 data-i18n="page.security.threeTitle">便利密钥</h2><p data-i18n="page.security.threeCopy">一次性密钥用于发现当前 Live ID。命中后删除映射，失败时返回通用错误，降低枚举信号。</p></article>
+    </section>
+  </main>
+  <footer class="site-footer"><div><img src="/assets/prologue-studio.jpg" alt="Prologue Studio" width="72" height="72"><span>Prologue Studio</span></div><a class="footer-link" href="/" data-i18n="footer.back">返回首页</a></footer>
+</body>
+</html>

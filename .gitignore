@@ -11,3 +11,5 @@ node_modules/
 *.pdb
 *.ilk
 tmp/
+mist-portal-site.tar.gz
+.check-*.png

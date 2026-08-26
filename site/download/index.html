@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d12">
+  <title data-i18n="page.download.title">下载 | MIST</title>
+  <link rel="icon" href="/assets/mist-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/redesign.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body class="theme-dark mist-redesign">
+  <header class="site-header" data-elevate>
+    <a class="brand" href="/"><img src="/assets/mist-logo.png" alt="" width="42" height="42"><span>MIST</span></a>
+    <nav class="nav-links" aria-label="主导航"><a href="/download/" data-i18n="nav.download">下载</a><a href="/docs/" data-i18n="nav.docs">文档</a><a href="/security/" data-i18n="nav.security">安全</a><a href="/faq/">FAQ</a></nav>
+    <div class="header-actions"><button class="icon-button" type="button" data-theme-toggle aria-label="切换主题"><span class="sun-icon" aria-hidden="true"></span></button><button class="button language-button" type="button" data-lang-toggle aria-label="Switch language"><span data-lang-label>EN</span></button><a class="button button-primary" href="/web-send/" data-i18n="nav.webSend">网页发送</a></div>
+  </header>
+  <main class="page-main">
+    <section class="page-title reveal">
+      <div>
+        <p class="eyebrow" data-i18n="page.download.eyebrow">DOWNLOAD</p>
+        <h1 data-i18n="page.download.h1">选择你的 MIST 入口。</h1>
+      </div>
+      <p data-i18n="page.download.copy">桌面端是完整体验。移动端与 Linux 入口为正式发布预留，校验信息会随发布包补齐。</p>
+    </section>
+    <section class="content-grid">
+      <article class="download-card reveal">
+        <p class="tile-kicker">Windows</p>
+        <h2>Desktop</h2>
+        <p data-i18n="page.download.windowsCopy">暗黑版优先的桌面客户端，包含 Live ID、一次性密钥、端侧加密与发送接收流程。</p>
+        <ul class="meta-list"><li>x64 installer</li><li>SHA-256 checksum pending</li></ul>
+        <a class="button button-primary" href="https://github.com/lClonazepam/MistClient-alpha-/releases/tag/v0.2.0" rel="noopener" data-i18n="page.download.release">前往 Release</a>
+      </article>
+      <article class="download-card reveal">
+        <p class="tile-kicker">Android</p>
+        <h2>Mobile</h2>
+        <p data-i18n="page.download.mobileCopy">移动端安装包入口，正式发布后补充签名与版本说明。</p>
+        <ul class="meta-list"><li>APK package</li><li>Release pending</li></ul>
+        <a class="button button-primary" href="https://github.com/lClonazepam/MistClient-alpha-/releases/tag/v0.2.0" rel="noopener" data-i18n="page.download.release">前往 Release</a>
+      </article>
+      <article class="download-card reveal">
+        <p class="tile-kicker">Debian</p>
+        <h2>Linux</h2>
+        <p data-i18n="page.download.linuxCopy">Debian/Ubuntu 发行包入口，适合桌面和受控环境。</p>
+        <ul class="meta-list"><li>DEB package</li><li>Release pending</li></ul>
+        <a class="button button-primary" href="https://github.com/lClonazepam/MistClient-alpha-/releases/tag/v0.2.0" rel="noopener" data-i18n="page.download.release">前往 Release</a>
+      </article>
+    </section>
+  </main>
+  <footer class="site-footer"><div><img src="/assets/prologue-studio.jpg" alt="Prologue Studio" width="72" height="72"><span>Prologue Studio</span></div><a class="footer-link" href="/" data-i18n="footer.back">返回首页</a></footer>
+</body>
+</html>

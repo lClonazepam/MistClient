@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050608">
+  <meta name="description" content="MIST 是面向临时安全通信的端到端加密工具。门户提供产品介绍、下载、文档与一次性网页发送入口。">
+  <title data-i18n="meta.title">MIST | 临时安全通信门户</title>
+  <link rel="icon" href="/assets/mist-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/redesign.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body class="theme-dark mist-redesign">
+  <header class="site-header" data-elevate>
+    <a class="brand" href="/" aria-label="MIST 首页">
+      <img src="/assets/mist-logo.png" alt="" width="42" height="42">
+      <span>MIST</span>
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="/download/" data-i18n="nav.download">下载</a>
+      <a href="/docs/" data-i18n="nav.docs">文档</a>
+      <a href="/security/" data-i18n="nav.security">安全</a>
+      <a href="/faq/">FAQ</a>
+    </nav>
+    <div class="header-actions">
+      <button class="icon-button" type="button" data-theme-toggle aria-label="切换主题">
+        <span class="sun-icon" aria-hidden="true"></span>
+      </button>
+      <button class="button language-button" type="button" data-lang-toggle aria-label="Switch language">
+        <span data-lang-label>EN</span>
+      </button>
+      <a class="button button-quiet" href="/join/" data-i18n="nav.join">加入我们</a>
+      <a class="button button-primary" href="/web-send/" data-i18n="nav.webSend">网页发送</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero-manual hero-calm">
+      <div class="hero-copy reveal">
+        <p class="release-pill"><span>MIST</span><i data-i18n="home.pill">桌面端优先，网页端轻量入口</i></p>
+        <h1>MIST</h1>
+        <p class="hero-tagline" data-i18n="home.tagline">一次发出，一次抵达。</p>
+        <p class="hero-lede" data-i18n="home.lede">为临时安全通信准备的端到端加密工具。桌面端承载完整通信体验，网页端保留轻量发送入口。</p>
+        <div class="hero-actions">
+          <a class="button button-primary button-large" href="/web-send/" data-i18n="home.ctaSend">打开网页发送</a>
+          <a class="button button-quiet button-large" href="/download/" data-i18n="home.ctaDownload">下载客户端</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="x-announcements section-band" aria-label="MIST announcements">
+      <article class="x-card reveal">
+        <div class="x-card-copy">
+          <p class="eyebrow">DESKTOP</p>
+          <h2 data-i18n="home.cardDesktopTitle">MIST Desktop</h2>
+          <p data-i18n="home.cardDesktopCopy">完整通信入口。Live ID、端侧加密、发送、接收和清理动作在客户端完成。</p>
+          <a class="button button-quiet" href="/download/" data-i18n="home.cardDesktopAction">Download</a>
+        </div>
+        <div class="x-mark x-mark-lines" aria-hidden="true">
+          <i></i><i></i><i></i><span></span>
+        </div>
+      </article>
+
+      <article class="x-card reveal">
+        <div class="x-card-copy">
+          <p class="eyebrow">WEB SEND</p>
+          <h2 data-i18n="home.cardWebTitle">One input. One payload.</h2>
+          <p data-i18n="home.cardWebCopy">网页入口用于一次轻量发送：500 字文本，或一个 1 MB 以内的白名单文件。</p>
+          <a class="button button-quiet" href="/web-send/" data-i18n="home.cardWebAction">Open Web Send</a>
+        </div>
+        <div class="x-spec" aria-hidden="true">
+          <span>target</span><b data-rotating-id>MIST-OW4F-264470</b>
+          <span>payload</span><b>&le;500 chars / &le;1 MB</b>
+          <span>state</span><b>clear</b>
+        </div>
+      </article>
+
+      <article class="x-card reveal">
+        <div class="x-card-copy">
+          <p class="eyebrow">RELAY</p>
+          <h2>US-MO-KC</h2>
+          <p data-i18n="home.cardRelayCopy">当前公网中继部署在 Kansas City。公网映射保持在门户外部。</p>
+          <a class="button button-quiet" href="#relay">93.127.141.226:10056</a>
+        </div>
+        <div class="x-orbit" aria-hidden="true"><i></i><i></i><span></span></div>
+      </article>
+
+      <article class="x-card reveal">
+        <div class="x-card-copy">
+          <p class="eyebrow">BOUNDARY</p>
+          <h2 data-i18n="home.cardBoundaryTitle">Small surface.</h2>
+          <p data-i18n="home.cardBoundaryCopy">门户只承载发布、下载、文档和网页发送。通信体验回到客户端。</p>
+          <a class="button button-quiet" href="/security/" data-i18n="home.cardBoundaryAction">Security brief</a>
+        </div>
+        <dl class="x-mini-table">
+          <div><dt data-i18n="home.ruleOne">动作</dt><dd data-i18n="home.ruleOneValue">发送</dd></div>
+          <div><dt data-i18n="home.ruleTwo">容量</dt><dd data-i18n="home.ruleTwoValue">500 字 / 1 MB</dd></div>
+          <div><dt data-i18n="home.ruleThree">完成</dt><dd data-i18n="home.ruleThreeValue">清理状态</dd></div>
+        </dl>
+      </article>
+    </section>
+
+    <section class="protocol-ledger section-band" aria-label="核心边界">
+      <div class="ledger-row reveal">
+        <span>01</span>
+        <h2 data-i18n="home.ledgerOneTitle">短时身份</h2>
+        <p data-i18n="home.ledgerOneCopy">每次连接使用当下 Live ID。时间窗口结束后更新，下一次重新建立。</p>
+      </div>
+      <div class="ledger-row reveal">
+        <span>02</span>
+        <h2 data-i18n="home.ledgerTwoTitle">密文信封</h2>
+        <p data-i18n="home.ledgerTwoCopy">Relay 承担路由，把加密后的信封送到接收端。明文处理留在端侧。</p>
+      </div>
+      <div class="ledger-row reveal">
+        <span>03</span>
+        <h2 data-i18n="home.ledgerThreeTitle">网页发送</h2>
+        <p data-i18n="home.ledgerThreeCopy">文本最多 500 字，文件最多 1 MB。提交后回到干净入口。</p>
+      </div>
+    </section>
+
+    <section class="x-statement section-band" aria-label="MIST status">
+      <div class="section-heading reveal">
+        <p class="eyebrow">STATUS</p>
+        <h2 data-i18n="home.statusTitle">MIST keeps one web motion: send and clear.</h2>
+        <p data-i18n="home.statusCopy">完整通信在客户端。门户提供发布信息、下载、文档和一次性网页发送入口。</p>
+      </div>
+      <div class="x-status-list reveal">
+        <span>Live ID</span>
+        <span>Ciphertext envelope</span>
+        <span>Clean finish</span>
+      </div>
+    </section>
+
+    <section class="relay-band" id="relay" aria-label="Relay map">
+      <div class="relay-copy reveal">
+        <p class="eyebrow">RELAY</p>
+        <h2>US-MO-KC</h2>
+        <p data-i18n="home.relayCopy">当前公网中继位于美国密苏里州堪萨斯城。地图把部署点放进画面，端口映射展示实际访问入口。</p>
+      </div>
+      <div class="globe-shell reveal" aria-hidden="true">
+        <div class="globe">
+          <span class="latitude one"></span>
+          <span class="latitude two"></span>
+          <span class="longitude one"></span>
+          <span class="longitude two"></span>
+          <span class="route"></span>
+          <span class="city-pin"></span>
+        </div>
+        <div class="relay-readout">
+          <b>93.127.141.226:10056</b>
+          <span>public map: 10056 -> 18081/tcp</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="download-strip section-band reveal">
+      <div>
+        <p class="eyebrow">DOWNLOAD</p>
+        <h2 data-i18n="home.downloadTitle">客户端入口已就位。</h2>
+      </div>
+      <a class="button button-primary button-large" href="/download/" data-i18n="home.downloadAction">进入下载中心</a>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div>
+      <img src="/assets/prologue-studio.jpg" alt="Prologue Studio" width="72" height="72">
+      <span>Prologue Studio</span>
+    </div>
+    <p data-i18n="footer.line">MIST 为临时安全通信保留一条克制的网页入口。</p>
+  </footer>
+</body>
+</html>

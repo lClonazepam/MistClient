@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d12">
+  <title data-i18n="page.docs.title">文档 | MIST</title>
+  <link rel="icon" href="/assets/mist-logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/redesign.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body class="theme-dark mist-redesign">
+  <header class="site-header" data-elevate>
+    <a class="brand" href="/"><img src="/assets/mist-logo.png" alt="" width="42" height="42"><span>MIST</span></a>
+    <nav class="nav-links" aria-label="主导航"><a href="/download/" data-i18n="nav.download">下载</a><a href="/docs/" data-i18n="nav.docs">文档</a><a href="/security/" data-i18n="nav.security">安全</a><a href="/faq/">FAQ</a></nav>
+    <div class="header-actions"><button class="icon-button" type="button" data-theme-toggle aria-label="切换主题"><span class="sun-icon" aria-hidden="true"></span></button><button class="button language-button" type="button" data-lang-toggle aria-label="Switch language"><span data-lang-label>EN</span></button><a class="button button-primary" href="/web-send/" data-i18n="nav.webSend">网页发送</a></div>
+  </header>
+  <main class="page-main">
+    <section class="page-title reveal">
+      <div>
+        <p class="eyebrow" data-i18n="page.docs.eyebrow">DOCS</p>
+        <h1 data-i18n="page.docs.h1">先定义入口，再定义动作。</h1>
+      </div>
+      <p data-i18n="page.docs.copy">MIST 把桌面端、网页端和中继层拆开处理。每个入口都有清楚的容量、时间和状态边界。</p>
+    </section>
+    <section class="content-grid two-col">
+      <article class="doc-card reveal">
+        <h2 data-i18n="page.docs.strictTitle">严格模式</h2>
+        <div>
+          <p data-i18n="page.docs.strictCopy">发送方输入接收方当前 Live ID。浏览器只在内存中生成本次发送材料，请求携带时间戳、载荷摘要和 Ed25519 签名。</p>
+          <ul class="security-list">
+            <li data-i18n="page.docs.strictOne">适合高敏感场景</li>
+            <li data-i18n="page.docs.strictTwo">依赖接收方当前 Live ID</li>
+            <li data-i18n="page.docs.strictThree">协商超时后回到初始状态</li>
+          </ul>
+        </div>
+      </article>
+      <article class="doc-card reveal">
+        <h2 data-i18n="page.docs.easyTitle">便利模式</h2>
+        <div>
+          <p data-i18n="page.docs.easyCopy">接收端临时启用一次性密钥映射。网页发送方输入密钥后，服务端用它发现当前 Live ID，映射命中后立即删除。</p>
+          <ul class="security-list">
+            <li data-i18n="page.docs.easyOne">默认关闭</li>
+            <li data-i18n="page.docs.easyTwo">TTL 全局上限 5 分钟</li>
+            <li data-i18n="page.docs.easyThree">密钥强度取决于输入随机性</li>
+          </ul>
+        </div>
+      </article>
+    </section>
+  </main>
+  <footer class="site-footer"><div><img src="/assets/prologue-studio.jpg" alt="Prologue Studio" width="72" height="72"><span>Prologue Studio</span></div><a class="footer-link" href="/" data-i18n="footer.back">返回首页</a></footer>
+</body>
+</html>
